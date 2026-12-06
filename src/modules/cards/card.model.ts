@@ -1,0 +1,169 @@
+import mongoose, { Document, Schema } from "mongoose";
+import type { CardType } from "../../utils/typeClassifier.js";
+
+export type Rarity = "Common" | "Rare" | "Epic" | "Legendary";
+
+export interface ICard extends Document {
+  slug?: string;
+  name: string;
+  series: string;
+  year: number;
+  countryCode: string;
+  rarity: Rarity;
+  cardType: CardType;
+  classification?: {
+    source?: string;
+    matchedTags?: string[];
+    classifiedAt?: Date;
+  };
+  overall: number;
+  hearts: number;
+  maxHearts: number;
+  price: number;
+  attributes: {
+    face: number;
+    ass: number;
+    kink: number;
+    breasts: number;
+    nasty: number;
+    pop: number;
+  };
+  portraitUrl: string;
+  winVideoUrl?: string;
+  loseVideoUrl?: string;
+  winVideoUrls?: string[];
+  loseVideoUrls?: string[];
+  bio?: {
+    tpdbId?: string;
+    nationality?: string;
+    eyeColor?: string;
+    hairColor?: string;
+    height?: string;
+    measurements?: string;
+    cupSize?: string;
+    tattoos?: string;
+    piercings?: string;
+    traits?: string[];
+  };
+  isStarter?: boolean;
+  active: boolean;
+  createdAt: Date;
+}
+
+const cardSchema = new Schema<ICard>(
+  {
+    slug: { type: String, unique: true, sparse: true },
+    name: { type: String, required: true, trim: true },
+    series: { type: String, required: true, trim: true },
+    year: { type: Number, required: true, default: 2022 },
+    countryCode: { type: String, required: true, default: "US", uppercase: true },
+    rarity: {
+      type: String,
+      enum: ["Common", "Rare", "Epic", "Legendary"],
+      required: true,
+    },
+    cardType: {
+      type: String,
+      enum: ["MILF", "BRAT", "SLUT", "CUMSLUT", "UNCLASSIFIED"],
+      default: "UNCLASSIFIED",
+    },
+    classification: {
+      source: { type: String, default: "manual" },
+      matchedTags: { type: [String], default: [] },
+      classifiedAt: { type: Date },
+    },
+    overall: { type: Number, required: true, min: 1, max: 100 },
+    hearts: { type: Number, default: 6 },
+    maxHearts: { type: Number, default: 6 },
+    price: { type: Number, required: true, min: 10 },
+    attributes: {
+      face: { type: Number, required: true, min: 1, max: 100 },
+      ass: { type: Number, required: true, min: 1, max: 100 },
+      kink: { type: Number, required: true, min: 1, max: 100 },
+      breasts: { type: Number, required: true, min: 1, max: 100 },
+      nasty: { type: Number, required: true, min: 1, max: 100 },
+      pop: { type: Number, default: 80, min: 1, max: 100 },
+    },
+    portraitUrl: { type: String, default: "" },
+    winVideoUrl: { type: String, default: "" },
+    loseVideoUrl: { type: String, default: "" },
+    winVideoUrls: { type: [String], default: [] },
+    loseVideoUrls: { type: [String], default: [] },
+    bio: {
+      tpdbId: String,
+      nationality: String,
+      eyeColor: String,
+      hairColor: String,
+      height: String,
+      measurements: String,
+      cupSize: String,
+      tattoos: String,
+      piercings: String,
+      traits: [String],
+    },
+    isStarter: { type: Boolean, default: false },
+    active: { type: Boolean, default: true },
+  },
+  { timestamps: true }
+);
+
+export function computeCardHp(overall: number): number {
+  if (overall >= 90) return 10;
+  if (overall >= 86) return 8;
+  if (overall >= 82) return 6;
+  if (overall >= 74) return 4;
+  if (overall >= 65) return 3;
+  return 2;
+}
+
+export function formatCard(card: ICard) {
+  return {
+    id: card._id.toString(),
+    name: card.name,
+    series: card.series,
+    year: card.year,
+    countryCode: card.countryCode,
+    rarity: card.rarity,
+    cardType: card.cardType ?? "UNCLASSIFIED",
+    classification: card.classification
+      ? {
+          source: card.classification.source ?? "manual",
+          matchedTags: card.classification.matchedTags ?? [],
+          classifiedAt: card.classification.classifiedAt
+            ? card.classification.classifiedAt.toISOString()
+            : undefined,
+        }
+      : undefined,
+    overall: card.overall,
+    hp: computeCardHp(card.overall),
+    hearts: card.hearts,
+    maxHearts: card.maxHearts,
+    price: card.price,
+    attributes: {
+      face: card.attributes.face,
+      ass: card.attributes.ass,
+      kink: card.attributes.kink,
+      breasts: card.attributes.breasts,
+      nasty: card.attributes.nasty,
+      pop: card.attributes.pop ?? 80,
+    },
+    portraitUrl: card.portraitUrl,
+    winVideoUrl: card.winVideoUrl ?? "",
+    loseVideoUrl: card.loseVideoUrl ?? "",
+    winVideoUrls:
+      card.winVideoUrls && card.winVideoUrls.length > 0
+        ? card.winVideoUrls
+        : card.winVideoUrl
+        ? [card.winVideoUrl]
+        : [],
+    loseVideoUrls:
+      card.loseVideoUrls && card.loseVideoUrls.length > 0
+        ? card.loseVideoUrls
+        : card.loseVideoUrl
+        ? [card.loseVideoUrl]
+        : [],
+    bio: card.bio,
+  };
+}
+
+export const CardModel = mongoose.model<ICard>("Card", cardSchema);

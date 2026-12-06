@@ -1,0 +1,138 @@
+import mongoose, { Document, Schema } from "mongoose";
+import { BattleAttribute } from "../bots/bot.model.js";
+
+export type BattleMode =
+  | "quick_duel"
+  | "best_of_five"
+  | "draft"
+  | "team"
+  | "survival";
+
+export interface IBattleRound {
+  roundNumber: number;
+  playerCardId: mongoose.Types.ObjectId;
+  aiCardId: mongoose.Types.ObjectId;
+  attribute: BattleAttribute;
+  playerValue: number;
+  aiValue: number;
+  damage: number;
+  destroyedCardName?: string;
+  winner: "player" | "ai" | "draw";
+  narrative: string;
+  botDialogue: string;
+  playerType?: string;
+  aiType?: string;
+  playerAbilityUsed?: string | null;
+  aiAbilityUsed?: string | null;
+  typeAdvantage?: "player" | "ai" | "none";
+  debuffAppliedTo?: "player" | "ai" | null;
+}
+
+export interface IBattle extends Document {
+  userId: mongoose.Types.ObjectId;
+  mode: BattleMode;
+  botId: mongoose.Types.ObjectId;
+  storyId?: mongoose.Types.ObjectId;
+  seasonId?: mongoose.Types.ObjectId;
+  seasonEncounterId?: string;
+  seasonProgressAwarded: boolean;
+  status: "active" | "completed";
+  playerDeckCardIds: mongoose.Types.ObjectId[];
+  aiDeckCardIds: mongoose.Types.ObjectId[];
+  usedPlayerCardIds: mongoose.Types.ObjectId[];
+  usedAiCardIds: mongoose.Types.ObjectId[];
+  playerCardHp: Record<string, number>;
+  aiCardHp: Record<string, number>;
+  playerCooldowns: Record<string, number>;
+  aiCooldowns: Record<string, number>;
+  playerAbilityCooldowns: Record<string, number>;
+  aiAbilityCooldowns: Record<string, number>;
+  playerDebuffUntilRound: number;
+  aiDebuffUntilRound: number;
+  usedAttributes: BattleAttribute[];
+  turnOwner: "player" | "ai";
+  pendingAiMove?: {
+    aiCardId: string;
+    aiCardName: string;
+    attribute: BattleAttribute;
+    aiValue: number;
+  } | null;
+  currentRound: number;
+  maxRounds: number;
+  playerScore: number;
+  aiScore: number;
+  rounds: IBattleRound[];
+  narrativeLog: string[];
+  winner?: "player" | "ai" | "draw";
+  rewardAwarded: boolean;
+  rewardCoins: number;
+  rewardExp: number;
+}
+
+const battleSchema = new Schema<IBattle>(
+  {
+    userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
+    mode: {
+      type: String,
+      enum: ["quick_duel", "best_of_five", "draft", "team", "survival"],
+      required: true,
+    },
+    botId: { type: Schema.Types.ObjectId, ref: "Bot", required: true },
+    storyId: { type: Schema.Types.ObjectId, ref: "Story" },
+    seasonId: { type: Schema.Types.ObjectId, ref: "Season", index: true },
+    seasonEncounterId: { type: String },
+    seasonProgressAwarded: { type: Boolean, default: false },
+    status: { type: String, enum: ["active", "completed"], default: "active" },
+    playerDeckCardIds: [{ type: Schema.Types.ObjectId, ref: "Card" }],
+    aiDeckCardIds: [{ type: Schema.Types.ObjectId, ref: "Card" }],
+    usedPlayerCardIds: [{ type: Schema.Types.ObjectId, ref: "Card" }],
+    usedAiCardIds: [{ type: Schema.Types.ObjectId, ref: "Card" }],
+    playerCardHp: { type: Schema.Types.Mixed, default: {} },
+    aiCardHp: { type: Schema.Types.Mixed, default: {} },
+    playerCooldowns: { type: Schema.Types.Mixed, default: {} },
+    aiCooldowns: { type: Schema.Types.Mixed, default: {} },
+    playerAbilityCooldowns: { type: Schema.Types.Mixed, default: {} },
+    aiAbilityCooldowns: { type: Schema.Types.Mixed, default: {} },
+    playerDebuffUntilRound: { type: Number, default: 0 },
+    aiDebuffUntilRound: { type: Number, default: 0 },
+    usedAttributes: { type: [String], default: [] },
+    turnOwner: { type: String, enum: ["player", "ai"], default: "player" },
+    pendingAiMove: { type: Schema.Types.Mixed, default: null },
+    currentRound: { type: Number, default: 1 },
+    maxRounds: { type: Number, default: 12 },
+    playerScore: { type: Number, default: 0 },
+    aiScore: { type: Number, default: 0 },
+    rounds: [
+      {
+        roundNumber: Number,
+        playerCardId: { type: Schema.Types.ObjectId, ref: "Card" },
+        aiCardId: { type: Schema.Types.ObjectId, ref: "Card" },
+        attribute: {
+          type: String,
+          enum: ["face", "ass", "kink", "breasts", "nasty"],
+        },
+        playerValue: Number,
+        aiValue: Number,
+        damage: Number,
+        destroyedCardName: String,
+        winner: { type: String, enum: ["player", "ai", "draw"] },
+        narrative: String,
+        botDialogue: String,
+        playerType: String,
+        aiType: String,
+        playerAbilityUsed: String,
+        aiAbilityUsed: String,
+        typeAdvantage: String,
+        debuffAppliedTo: String,
+      },
+    ],
+    narrativeLog: [String],
+    winner: { type: String, enum: ["player", "ai", "draw"] },
+    rewardAwarded: { type: Boolean, default: false },
+    rewardCoins: { type: Number, default: 0 },
+    rewardExp: { type: Number, default: 0 },
+  },
+  { timestamps: true }
+);
+
+export const BattleModel = mongoose.model<IBattle>("Battle", battleSchema);
