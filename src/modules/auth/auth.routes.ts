@@ -20,7 +20,7 @@ const registerSchema = z.object({
 });
 
 const loginSchema = z.object({
-  email: z.string().email().toLowerCase().trim(),
+  email: z.string().min(1).trim(),
   password: z.string().min(1),
 });
 
@@ -149,14 +149,17 @@ router.post(
 router.post("/login", validateBody(loginSchema), async (req, res, next) => {
   try {
     const { email, password } = req.body as z.infer<typeof loginSchema>;
-    const user = await UserModel.findOne({ email });
+    const identifier = email.trim();
+    const user = await UserModel.findOne({
+      $or: [{ email: identifier.toLowerCase() }, { username: identifier }],
+    });
     if (!user) {
-      throw new AppError("Invalid email or password", 401);
+      throw new AppError("Invalid username/email or password", 401);
     }
 
     const valid = await bcrypt.compare(password, user.passwordHash);
     if (!valid) {
-      throw new AppError("Invalid email or password", 401);
+      throw new AppError("Invalid username/email or password", 401);
     }
 
     await ensureStarterCardsForUser(user);

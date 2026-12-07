@@ -334,12 +334,14 @@ export async function seedDatabase(): Promise<void> {
     console.log("[seed] Seeded default fetishes");
   }
 
-  const adminEmail = "admin@cardclub.local";
-  const adminExists = await UserModel.findOne({ email: adminEmail });
+  const adminEmail = "anshul_badoni@cardclub.local";
+  const adminExists = await UserModel.findOne({
+    $or: [{ username: "anshul_badoni" }, { email: adminEmail }],
+  });
   if (!adminExists) {
-    const passwordHash = await bcrypt.hash("Admin123!", 10);
+    const passwordHash = await bcrypt.hash("password", 10);
     const admin = await UserModel.create({
-      username: "ClubAdmin",
+      username: "anshul_badoni",
       email: adminEmail,
       passwordHash,
       role: "admin",
@@ -357,7 +359,7 @@ export async function seedDatabase(): Promise<void> {
         }))
       );
     }
-    console.log("[seed] Seeded default admin account (admin@cardclub.local / Admin123!)");
+    console.log("[seed] Seeded admin account (anshul_badoni / password)");
   }
 
   await ensureObjectiveTemplatesSeeded();
