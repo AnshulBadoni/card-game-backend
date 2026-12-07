@@ -10,7 +10,8 @@ const router = Router();
 
 router.get("/*", async (req, res, next) => {
   try {
-    const encodedPath = String(req.params[0] ?? "");
+    const rawParam = (req.params as Record<string, unknown>)[0];
+    const encodedPath = String(rawParam ?? req.path.replace(/^\/+/, ""));
     const key = encodedPath.split("/").map((part) => decodeURIComponent(part)).join("/");
     if (!verifyMediaSignature(key, req.query.expires, req.query.sig)) throw new AppError("Media link is invalid or expired", 403);
 
