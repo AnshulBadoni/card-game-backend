@@ -58,6 +58,10 @@ export function createApp() {
     next();
   });
 
+  app.get("/", (_req, res) => {
+    res.json({ ok: true, service: "card-club-backend" });
+  });
+
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, service: "card-club-backend" });
   });
@@ -91,3 +95,6 @@ export function createApp() {
   app.use(errorHandler);
   return app;
 }
+
+const app = createApp();
+export default app;
