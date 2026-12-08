@@ -1,6 +1,6 @@
 import cors from "cors";
 import express from "express";
-import { env } from "./config/env.js";
+import { connectDatabase } from "./config/db.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { adminRouter } from "./modules/admin/admin.routes.js";
 import { authRouter } from "./modules/auth/auth.routes.js";
@@ -22,12 +22,27 @@ import { rewriteBackblazeMedia } from "./modules/admin/media-url.js";
 export function createApp() {
   const app = express();
 
-  app.use(
-    cors({
-      origin: true,
-      credentials: true,
-    })
-  );
+  const corsOptions = {
+    origin: true,
+    credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: [
+      "Content-Type",
+      "Authorization",
+      "x-media-kind",
+      "x-file-name",
+      "x-content-type",
+    ],
+  };
+
+  app.use(cors(corsOptions));
+  app.use((req, res, next) => {
+    if (req.method === "OPTIONS") {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: "2mb" }));
 
   // Rewrite stored private B2 download URLs into short-lived, signed game-media proxy URLs.
@@ -45,6 +60,16 @@ export function createApp() {
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true, service: "card-club-backend" });
+  });
+
+  // Ensure MongoDB is connected in serverless environments (e.g. Vercel)
+  app.use(async (_req, _res, next) => {
+    try {
+      await connectDatabase();
+      next();
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.use("/api/media", mediaRouter);
