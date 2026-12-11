@@ -266,27 +266,99 @@ export function computeOverall(attrs: PerformerAttributesInput): number {
   return clamp(1, 100, Math.round(raw));
 }
 
-export function computeRarityAndPrice(ovr: number): {
+export const DEFAULT_RARITY_PRICES: Record<Rarity, number> = {
+  Common: 550,
+  Rare: 1050,
+  Epic: 2050,
+  Legendary: 5050,
+};
+
+export interface PricingFormulaConfig {
+  ovrReference: number;
+  ovrExponent: number;
+  ovrMinMult: number;
+  ovrMaxMult: number;
+  maxStatWeight: number; // e.g. 0.60
+  top2Weight: number; // e.g. 0.40
+  specRatePerPoint: number; // e.g. 0.012
+  maxSpecPremium: number; // e.g. 0.30
+  minPrice: number; // e.g. 10
+}
+
+export const DEFAULT_PRICING_FORMULA: PricingFormulaConfig = {
+  ovrReference: 75,
+  ovrExponent: 1.6,
+  ovrMinMult: 0.75,
+  ovrMaxMult: 1.4,
+  maxStatWeight: 0.6,
+  top2Weight: 0.4,
+  specRatePerPoint: 0.012,
+  maxSpecPremium: 0.3,
+  minPrice: 10,
+};
+
+export function computeCardPrice(params: {
+  rarity: Rarity;
+  overall: number;
+  attributes: PerformerAttributesInput;
+  rarityPrices?: Partial<Record<Rarity, number>>;
+  formula?: Partial<PricingFormulaConfig>;
+}): number {
+  const prices = { ...DEFAULT_RARITY_PRICES, ...params.rarityPrices };
+  const f = { ...DEFAULT_PRICING_FORMULA, ...params.formula };
+  const base = prices[params.rarity] ?? prices.Common;
+
+  const ovrRatio = Math.max(0.01, params.overall / Math.max(1, f.ovrReference));
+  const mOvr = clamp(f.ovrMinMult, f.ovrMaxMult, Math.pow(ovrRatio, f.ovrExponent));
+
+  const sorted = [
+    params.attributes.face,
+    params.attributes.ass,
+    params.attributes.breasts,
+    params.attributes.kink,
+    params.attributes.nasty,
+    params.attributes.pop ?? 80,
+  ].sort((a, b) => b - a);
+  const maxStat = sorted[0] ?? params.overall;
+  const top2Avg = ((sorted[0] ?? params.overall) + (sorted[1] ?? params.overall)) / 2;
+
+  const s =
+    f.maxStatWeight * (maxStat - params.overall) +
+    f.top2Weight * (top2Avg - params.overall);
+  const mSpec = 1 + Math.min(f.maxSpecPremium, Math.max(0, s) * f.specRatePerPoint);
+
+  return Math.max(f.minPrice, Math.round(base * mOvr * mSpec));
+}
+
+export function computeRarityAndPrice(
+  ovr: number,
+  customPrices?: Partial<Record<Rarity, number>>
+): {
   rarity: Rarity;
   price: number;
 } {
-  if (ovr >= 92) return { rarity: "Legendary", price: 1200 };
-  if (ovr >= 86) return { rarity: "Epic", price: 550 };
-  if (ovr >= 75) return { rarity: "Rare", price: 300 };
-  return { rarity: "Common", price: 120 };
+  const prices = { ...DEFAULT_RARITY_PRICES, ...customPrices };
+  if (ovr >= 92) return { rarity: "Legendary", price: prices.Legendary };
+  if (ovr >= 86) return { rarity: "Epic", price: prices.Epic };
+  if (ovr >= 75) return { rarity: "Rare", price: prices.Rare };
+  return { rarity: "Common", price: prices.Common };
 }
 
-export function calculatePerformerStats(input: {
-  rating?: number | null;
-  measurements?: string | null;
-  cupSize?: string | null;
-  tattoos?: string | boolean | null;
-  piercings?: string | boolean | null;
-  totalScenes: number;
-  sceneCorpus: string[];
-  fetchFailed?: boolean;
-  previousNasty?: number;
-}) {
+export function calculatePerformerStats(
+  input: {
+    rating?: number | null;
+    measurements?: string | null;
+    cupSize?: string | null;
+    tattoos?: string | boolean | null;
+    piercings?: string | boolean | null;
+    totalScenes: number;
+    sceneCorpus: string[];
+    fetchFailed?: boolean;
+    previousNasty?: number;
+  },
+  customPrices?: Partial<Record<Rarity, number>>,
+  customFormula?: Partial<PricingFormulaConfig>
+) {
   const face = computeFace(input.rating);
   const ass = computeAss(input.measurements);
   const breasts = computeBreasts(input.cupSize, input.measurements);
@@ -311,7 +383,14 @@ export function calculatePerformerStats(input: {
     pop,
   };
   const overall = computeOverall(attributes);
-  const { rarity, price } = computeRarityAndPrice(overall);
+  const { rarity } = computeRarityAndPrice(overall, customPrices);
+  const price = computeCardPrice({
+    rarity,
+    overall,
+    attributes,
+    rarityPrices: customPrices,
+    formula: customFormula,
+  });
 
   return {
     attributes,

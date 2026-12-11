@@ -14,4 +14,6 @@ export const env = {
   b2BucketId: process.env.B2_BUCKET_ID ?? "",
   b2BucketName: process.env.B2_BUCKET_NAME ?? "",
   b2PublicBaseUrl: process.env.B2_PUBLIC_BASE_URL ?? "",
+  mediaCdnUrl: (process.env.MEDIA_CDN_URL ?? "https://adult-card-media.anshulbadoni359.workers.dev").replace(/\/+$/, ""),
+  mediaPurgeSecret: process.env.MEDIA_PURGE_SECRET ?? "",
 };

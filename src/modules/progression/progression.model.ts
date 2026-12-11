@@ -59,6 +59,23 @@ export interface IProgressionConfig extends Document {
   levelMilestoneRewards: ILevelMilestoneReward[];
   botRanks: IBotRankConfig[];
   rarityUnlocks: IRarityUnlockConfig[];
+  rarityBasePrices?: {
+    Common: number;
+    Rare: number;
+    Epic: number;
+    Legendary: number;
+  };
+  pricingFormula?: {
+    ovrReference: number;
+    ovrExponent: number;
+    ovrMinMult: number;
+    ovrMaxMult: number;
+    maxStatWeight: number;
+    top2Weight: number;
+    specRatePerPoint: number;
+    maxSpecPremium: number;
+    minPrice: number;
+  };
   energy: {
     initialEnergy: number;
     maxEnergy: number;
@@ -139,6 +156,23 @@ const progressionConfigSchema = new Schema<IProgressionConfig>(
         },
       ],
       default: [],
+    },
+    rarityBasePrices: {
+      Common: { type: Number, default: 550, min: 10 },
+      Rare: { type: Number, default: 1050, min: 10 },
+      Epic: { type: Number, default: 2050, min: 10 },
+      Legendary: { type: Number, default: 5050, min: 10 },
+    },
+    pricingFormula: {
+      ovrReference: { type: Number, default: 75, min: 1 },
+      ovrExponent: { type: Number, default: 1.6, min: 0 },
+      ovrMinMult: { type: Number, default: 0.75, min: 0.1 },
+      ovrMaxMult: { type: Number, default: 1.4, min: 0.1 },
+      maxStatWeight: { type: Number, default: 0.6, min: 0, max: 1 },
+      top2Weight: { type: Number, default: 0.4, min: 0, max: 1 },
+      specRatePerPoint: { type: Number, default: 0.012, min: 0 },
+      maxSpecPremium: { type: Number, default: 0.3, min: 0 },
+      minPrice: { type: Number, default: 10, min: 1 },
     },
     energy: {
       initialEnergy: { type: Number, default: 100, min: 1 },

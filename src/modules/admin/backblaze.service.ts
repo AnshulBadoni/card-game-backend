@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { env } from "../../config/env.js";
 import { AppError } from "../../utils/errors.js";
-import { extractBackblazeObjectKey } from "./media-url.js";
+import { buildCdnMediaUrl, extractBackblazeObjectKey } from "./media-url.js";
+import { optimizeImageToWebp } from "./imageOptimizer.js";
+import { MediaAssetModel } from "./mediaAsset.model.js";
 
 const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const MIME_BY_KIND: Record<string, string[]> = {
@@ -48,24 +50,30 @@ function safeFileName(original: string): string {
   return cleaned || "upload";
 }
 
-export async function uploadMediaToBackblaze(input: { buffer: Buffer; originalName: string; contentType: string; kind: string }) {
-  const { buffer, kind } = input;
-  const contentType = inferMime(input.contentType, input.originalName);
-  if (!MIME_BY_KIND[kind]) throw new AppError("Unsupported media category", 400);
-  if (!MIME_BY_KIND[kind].includes(contentType)) throw new AppError(`Unsupported ${kind} file type: ${contentType}`, 400);
-  if (!buffer.length || buffer.length > MAX_FILE_BYTES) throw new AppError("File must be between 1 byte and 100 MB", 413);
+function stripExtension(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(0, dot) : name;
+}
 
-  const auth = await authorizeBackblazeDownload();
-  const bucketId = required(env.b2BucketId, "B2_BUCKET_ID");
-  const bucketName = required(env.b2BucketName, "B2_BUCKET_NAME");
+async function uploadBufferToB2(
+  auth: B2Auth,
+  bucketId: string,
+  fileName: string,
+  buffer: Buffer,
+  contentType: string
+): Promise<{ fileId: string; fileName: string; contentLength: number; contentType: string }> {
   const uploadInfoResponse = await fetch(`${auth.apiUrl}/b2api/v2/b2_get_upload_url`, {
     method: "POST",
     headers: { Authorization: auth.authorizationToken, "Content-Type": "application/json" },
     body: JSON.stringify({ bucketId }),
   });
-  if (!uploadInfoResponse.ok) throw new Error(`Could not obtain Backblaze upload URL (${uploadInfoResponse.status})`);
-  const uploadInfo = await uploadInfoResponse.json() as { uploadUrl: string; authorizationToken: string };
-  const fileName = `adult-card-club/${kind}/${new Date().toISOString().slice(0, 10)}/${randomUUID()}-${safeFileName(input.originalName)}`;
+  if (!uploadInfoResponse.ok) {
+    throw new Error(`Could not obtain Backblaze upload URL (${uploadInfoResponse.status})`);
+  }
+  const uploadInfo = (await uploadInfoResponse.json()) as {
+    uploadUrl: string;
+    authorizationToken: string;
+  };
   const sha1 = createHash("sha1").update(buffer).digest("hex");
   const uploaded = await fetch(uploadInfo.uploadUrl, {
     method: "POST",
@@ -81,18 +89,111 @@ export async function uploadMediaToBackblaze(input: { buffer: Buffer; originalNa
     const detail = await uploaded.text().catch(() => "");
     throw new Error(`Backblaze upload failed (${uploaded.status}) ${detail.slice(0, 300)}`);
   }
-  const result = await uploaded.json() as { fileId: string; fileName: string; contentLength: number; contentType: string };
-  const encodedPath = fileName.split("/").map(encodeURIComponent).join("/");
-  // Always retain a canonical B2 URL internally. The API response middleware
-  // rewrites it to a signed same-origin media proxy URL for private-bucket delivery.
-  const url = `${auth.downloadUrl}/file/${encodeURIComponent(bucketName)}/${encodedPath}`;
-  return { url, fileId: result.fileId, fileName: result.fileName, contentType: result.contentType, size: result.contentLength, kind };
+  return (await uploaded.json()) as {
+    fileId: string;
+    fileName: string;
+    contentLength: number;
+    contentType: string;
+  };
 }
 
-export async function deleteMediaFromBackblazeByUrl(rawUrl: string): Promise<boolean> {
-  const key = extractBackblazeObjectKey(rawUrl);
-  if (!key) return false;
+function buildCanonicalB2Url(auth: B2Auth, bucketName: string, objectKey: string): string {
+  const encodedPath = objectKey.split("/").map(encodeURIComponent).join("/");
+  return `${auth.downloadUrl}/file/${encodeURIComponent(bucketName)}/${encodedPath}`;
+}
 
+export async function uploadMediaToBackblaze(input: { buffer: Buffer; originalName: string; contentType: string; kind: string }) {
+  const { buffer, kind } = input;
+  const contentType = inferMime(input.contentType, input.originalName);
+  if (!MIME_BY_KIND[kind]) throw new AppError("Unsupported media category", 400);
+  if (!MIME_BY_KIND[kind].includes(contentType)) throw new AppError(`Unsupported ${kind} file type: ${contentType}`, 400);
+  if (!buffer.length || buffer.length > MAX_FILE_BYTES) throw new AppError("File must be between 1 byte and 100 MB", 413);
+
+  const auth = await authorizeBackblazeDownload();
+  const bucketId = required(env.b2BucketId, "B2_BUCKET_ID");
+  const bucketName = required(env.b2BucketName, "B2_BUCKET_NAME");
+  const dateFolder = new Date().toISOString().slice(0, 10);
+  const idPrefix = randomUUID();
+  const cleanedName = safeFileName(input.originalName);
+
+  if (kind === "image") {
+    const optimized = await optimizeImageToWebp(buffer, contentType);
+    if (optimized) {
+      const originalKey = `adult-card-club/image/original/${dateFolder}/${idPrefix}-${cleanedName}`;
+      const optimizedKey = `adult-card-club/image/optimized/${dateFolder}/${idPrefix}-${stripExtension(cleanedName)}.webp`;
+
+      let originalRes: { fileId: string; fileName: string; contentLength: number; contentType: string } | null = null;
+      let optimizedRes: { fileId: string; fileName: string; contentLength: number; contentType: string } | null = null;
+
+      try {
+        originalRes = await uploadBufferToB2(auth, bucketId, originalKey, buffer, contentType);
+        optimizedRes = await uploadBufferToB2(
+          auth,
+          bucketId,
+          optimizedKey,
+          optimized.buffer,
+          optimized.contentType
+        );
+
+        await MediaAssetModel.create({
+          kind: "image",
+          originalKey: originalRes.fileName,
+          optimizedKey: optimizedRes.fileName,
+          originalFileId: originalRes.fileId,
+          optimizedFileId: optimizedRes.fileId,
+          originalContentType: originalRes.contentType,
+          optimizedContentType: optimizedRes.contentType,
+          originalSize: originalRes.contentLength,
+          optimizedSize: optimizedRes.contentLength,
+          width: optimized.width,
+          height: optimized.height,
+        });
+      } catch (err) {
+        if (optimizedRes) {
+          await deleteBackblazeFileVersion(optimizedRes.fileName, optimizedRes.fileId).catch(() => false);
+        }
+        if (originalRes) {
+          await deleteBackblazeFileVersion(originalRes.fileName, originalRes.fileId).catch(() => false);
+        }
+        throw err;
+      }
+
+      return {
+        url: buildCanonicalB2Url(auth, bucketName, optimizedRes.fileName),
+        originalUrl: buildCanonicalB2Url(auth, bucketName, originalRes.fileName),
+        key: optimizedRes.fileName,
+        originalKey: originalRes.fileName,
+        optimizedKey: optimizedRes.fileName,
+        fileId: optimizedRes.fileId,
+        fileName: optimizedRes.fileName,
+        contentType: optimizedRes.contentType,
+        size: optimizedRes.contentLength,
+        originalSize: originalRes.contentLength,
+        width: optimized.width,
+        height: optimized.height,
+        kind,
+      };
+    }
+  }
+
+  const fileName = `adult-card-club/${kind}/${dateFolder}/${idPrefix}-${cleanedName}`;
+  const result = await uploadBufferToB2(auth, bucketId, fileName, buffer, contentType);
+  const url = buildCanonicalB2Url(auth, bucketName, result.fileName);
+  return {
+    url,
+    originalUrl: url,
+    key: result.fileName,
+    originalKey: result.fileName,
+    optimizedKey: result.fileName,
+    fileId: result.fileId,
+    fileName: result.fileName,
+    contentType: result.contentType,
+    size: result.contentLength,
+    kind,
+  };
+}
+
+async function deleteSingleKeyFromBackblaze(key: string): Promise<boolean> {
   try {
     const auth = await authorizeBackblazeDownload();
     const bucketId = required(env.b2BucketId, "B2_BUCKET_ID");
@@ -135,11 +236,35 @@ export async function deleteMediaFromBackblazeByUrl(rawUrl: string): Promise<boo
       });
       if (delResp.ok) deleted = true;
     }
+    if (deleted) await purgeCdnCache(key);
     return deleted;
   } catch (err) {
     console.warn("[b2] Failed to delete replaced media:", key, err);
     return false;
   }
+}
+
+export async function deleteMediaFromBackblazeByUrl(rawUrl: string): Promise<boolean> {
+  const key = extractBackblazeObjectKey(rawUrl);
+  if (!key) return false;
+
+  const asset = await MediaAssetModel.findOne({
+    $or: [{ optimizedKey: key }, { originalKey: key }],
+  }).lean();
+
+  if (!asset) {
+    return deleteSingleKeyFromBackblaze(key);
+  }
+
+  const keysToDelete = Array.from(new Set([asset.optimizedKey, asset.originalKey].filter(Boolean)));
+  let anyDeleted = false;
+  for (const k of keysToDelete) {
+    if (await deleteSingleKeyFromBackblaze(k)) {
+      anyDeleted = true;
+    }
+  }
+  await MediaAssetModel.deleteOne({ _id: asset._id }).catch(() => {});
+  return anyDeleted;
 }
 
 export interface BackblazeFileEntry {
@@ -236,5 +361,23 @@ export async function deleteBackblazeFileVersion(fileName: string, fileId: strin
     const detail = await resp.text().catch(() => "");
     throw new AppError(`Backblaze delete failed (${resp.status})${detail ? `: ${detail}` : ""}`, 502);
   }
+  await purgeCdnCache(fileName);
   return true;
+}
+
+export async function purgeCdnCache(key: string): Promise<void> {
+  if (!env.mediaCdnUrl || !env.mediaPurgeSecret) return;
+  try {
+    const mediaUrl = buildCdnMediaUrl(key);
+    await fetch(`${env.mediaCdnUrl}/purge`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.mediaPurgeSecret}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ key, url: mediaUrl }),
+    });
+  } catch (err) {
+    console.warn("[cdn] Failed to purge Worker cache for", key, err);
+  }
 }

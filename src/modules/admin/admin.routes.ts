@@ -5,7 +5,10 @@ import { validateBody } from "../../middleware/validate.js";
 import { AppError } from "../../utils/errors.js";
 import {
   calculatePerformerStats,
+  computeCardPrice,
   computeOverall,
+  DEFAULT_PRICING_FORMULA,
+  DEFAULT_RARITY_PRICES,
 } from "../../utils/statCalculator.js";
 import { classifyCardFromTags } from "../../utils/typeClassifier.js";
 import { BotModel, formatBot } from "../bots/bot.model.js";
@@ -102,22 +105,34 @@ const calculateStatsSchema = z.object({
 router.post(
   "/calculate-stats",
   validateBody(calculateStatsSchema),
-  async (req, res) => {
-    const result = calculatePerformerStats(req.body);
-    const classification = classifyCardFromTags(
-      req.body.tags,
-      req.body.classificationSource ?? "tpdb"
-    );
-    res.json({
-      ...result,
-      cardType: classification.cardType,
-      classification: {
-        source: classification.source,
-        matchedTags: classification.matchedTags,
-        classifiedAt: classification.classifiedAt.toISOString(),
-        scores: classification.scores,
-      },
-    });
+  async (req, res, next) => {
+    try {
+      const cfg = await ProgressionConfigModel.findOne(
+        { configKey: "default" },
+        "rarityBasePrices pricingFormula"
+      ).lean();
+      const result = calculatePerformerStats(
+        req.body,
+        cfg?.rarityBasePrices,
+        cfg?.pricingFormula
+      );
+      const classification = classifyCardFromTags(
+        req.body.tags,
+        req.body.classificationSource ?? "tpdb"
+      );
+      res.json({
+        ...result,
+        cardType: classification.cardType,
+        classification: {
+          source: classification.source,
+          matchedTags: classification.matchedTags,
+          classifiedAt: classification.classifiedAt.toISOString(),
+          scores: classification.scores,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
   }
 );
 
@@ -270,6 +285,256 @@ router.delete("/cards/:id", async (req, res, next) => {
     next(err);
   }
 });
+
+const bulkPriceSchema = z.object({
+  operation: z.enum(["increase", "decrease"]),
+  mode: z.enum(["fixed", "percent"]),
+  amount: z.coerce.number().positive(),
+  rarity: z.enum(["Common", "Rare", "Epic", "Legendary"]).optional(),
+  minOverall: z.coerce.number().int().min(1).max(100).optional(),
+  maxOverall: z.coerce.number().int().min(1).max(100).optional(),
+  rounding: z.enum(["nearest", "up", "down"]).optional().default("nearest"),
+});
+
+router.post(
+  "/cards/bulk-price",
+  validateBody(bulkPriceSchema),
+  async (req, res, next) => {
+    try {
+      const { operation, mode, amount, rarity, minOverall, maxOverall, rounding } =
+        req.body as z.infer<typeof bulkPriceSchema>;
+
+      const filter: Record<string, unknown> = { active: true };
+      if (rarity) filter.rarity = rarity;
+      if (minOverall !== undefined || maxOverall !== undefined) {
+        filter.overall = {
+          ...(minOverall !== undefined ? { $gte: minOverall } : {}),
+          ...(maxOverall !== undefined ? { $lte: maxOverall } : {}),
+        };
+      }
+
+      const cards = await CardModel.find(filter, "_id price").lean();
+      const roundFn =
+        rounding === "up"
+          ? Math.ceil
+          : rounding === "down"
+          ? Math.floor
+          : Math.round;
+
+      const ops: Array<{
+        updateOne: { filter: { _id: unknown }; update: { $set: { price: number } } };
+      }> = [];
+      const preview: Array<{ id: string; oldPrice: number; newPrice: number }> = [];
+
+      for (const card of cards) {
+        const oldPrice = Number(card.price ?? 10);
+        const delta = mode === "percent" ? (oldPrice * amount) / 100 : amount;
+        const raw = operation === "increase" ? oldPrice + delta : oldPrice - delta;
+        const newPrice = Math.max(10, roundFn(raw));
+        if (newPrice !== oldPrice) {
+          ops.push({
+            updateOne: {
+              filter: { _id: card._id },
+              update: { $set: { price: newPrice } },
+            },
+          });
+          preview.push({ id: String(card._id), oldPrice, newPrice });
+        }
+      }
+
+      if (ops.length > 0) {
+        await CardModel.bulkWrite(ops);
+      }
+
+      res.json({
+        matched: cards.length,
+        modified: ops.length,
+        preview: preview.slice(0, 25),
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+const rarityPricesSchema = z.object({
+  Common: z.coerce.number().int().min(10),
+  Rare: z.coerce.number().int().min(10),
+  Epic: z.coerce.number().int().min(10),
+  Legendary: z.coerce.number().int().min(10),
+  applyToExisting: z.boolean().optional().default(false),
+});
+
+router.get("/cards/rarity-prices", async (_req, res, next) => {
+  try {
+    const cfg = await ProgressionConfigModel.findOne(
+      { configKey: "default" },
+      "rarityBasePrices"
+    ).lean();
+    res.json({
+      prices: {
+        ...DEFAULT_RARITY_PRICES,
+        ...(cfg?.rarityBasePrices ?? {}),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put(
+  "/cards/rarity-prices",
+  validateBody(rarityPricesSchema),
+  async (req, res, next) => {
+    try {
+      const { Common, Rare, Epic, Legendary, applyToExisting } =
+        req.body as z.infer<typeof rarityPricesSchema>;
+      const prices = { Common, Rare, Epic, Legendary };
+
+      await ProgressionConfigModel.findOneAndUpdate(
+        { configKey: "default" },
+        { $set: { rarityBasePrices: prices } },
+        { upsert: true, new: true }
+      );
+
+      let modified = 0;
+      if (applyToExisting) {
+        const result = await CardModel.bulkWrite([
+          {
+            updateMany: {
+              filter: { active: true, rarity: "Common" },
+              update: { $set: { price: Common } },
+            },
+          },
+          {
+            updateMany: {
+              filter: { active: true, rarity: "Rare" },
+              update: { $set: { price: Rare } },
+            },
+          },
+          {
+            updateMany: {
+              filter: { active: true, rarity: "Epic" },
+              update: { $set: { price: Epic } },
+            },
+          },
+          {
+            updateMany: {
+              filter: { active: true, rarity: "Legendary" },
+              update: { $set: { price: Legendary } },
+            },
+          },
+        ]);
+        modified = result.modifiedCount ?? 0;
+      }
+
+      res.json({ prices, modified });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+const pricingFormulaSchema = z.object({
+  ovrReference: z.coerce.number().min(1).max(100),
+  ovrExponent: z.coerce.number().min(0).max(5),
+  ovrMinMult: z.coerce.number().min(0.1).max(5),
+  ovrMaxMult: z.coerce.number().min(0.1).max(10),
+  maxStatWeight: z.coerce.number().min(0).max(1),
+  top2Weight: z.coerce.number().min(0).max(1),
+  specRatePerPoint: z.coerce.number().min(0).max(1),
+  maxSpecPremium: z.coerce.number().min(0).max(5),
+  minPrice: z.coerce.number().int().min(1),
+});
+
+const pricingConfigUpdateSchema = z.object({
+  prices: z.object({
+    Common: z.coerce.number().int().min(10),
+    Rare: z.coerce.number().int().min(10),
+    Epic: z.coerce.number().int().min(10),
+    Legendary: z.coerce.number().int().min(10),
+  }),
+  formula: pricingFormulaSchema,
+  applyMode: z.enum(["none", "rarity_base", "formula"]).optional().default("none"),
+});
+
+router.get("/cards/pricing-config", async (_req, res, next) => {
+  try {
+    const cfg = await ProgressionConfigModel.findOne(
+      { configKey: "default" },
+      "rarityBasePrices pricingFormula"
+    ).lean();
+    res.json({
+      prices: { ...DEFAULT_RARITY_PRICES, ...(cfg?.rarityBasePrices ?? {}) },
+      formula: { ...DEFAULT_PRICING_FORMULA, ...(cfg?.pricingFormula ?? {}) },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put(
+  "/cards/pricing-config",
+  validateBody(pricingConfigUpdateSchema),
+  async (req, res, next) => {
+    try {
+      const { prices, formula, applyMode } = req.body as z.infer<
+        typeof pricingConfigUpdateSchema
+      >;
+      if (formula.ovrMinMult > formula.ovrMaxMult) {
+        throw new AppError("OVR min multiplier cannot exceed OVR max multiplier", 400);
+      }
+
+      await ProgressionConfigModel.findOneAndUpdate(
+        { configKey: "default" },
+        { $set: { rarityBasePrices: prices, pricingFormula: formula } },
+        { upsert: true, new: true }
+      );
+
+      let modified = 0;
+      if (applyMode === "rarity_base") {
+        const result = await CardModel.bulkWrite([
+          { updateMany: { filter: { active: true, rarity: "Common" }, update: { $set: { price: prices.Common } } } },
+          { updateMany: { filter: { active: true, rarity: "Rare" }, update: { $set: { price: prices.Rare } } } },
+          { updateMany: { filter: { active: true, rarity: "Epic" }, update: { $set: { price: prices.Epic } } } },
+          { updateMany: { filter: { active: true, rarity: "Legendary" }, update: { $set: { price: prices.Legendary } } } },
+        ]);
+        modified = result.modifiedCount ?? 0;
+      } else if (applyMode === "formula") {
+        const cards = await CardModel.find(
+          { active: true },
+          "_id rarity overall attributes price"
+        ).lean();
+        const ops = [];
+        for (const c of cards) {
+          const nextPrice = computeCardPrice({
+            rarity: c.rarity,
+            overall: c.overall,
+            attributes: c.attributes,
+            rarityPrices: prices,
+            formula,
+          });
+          if (nextPrice !== c.price) {
+            ops.push({
+              updateOne: {
+                filter: { _id: c._id },
+                update: { $set: { price: nextPrice } },
+              },
+            });
+          }
+        }
+        if (ops.length > 0) {
+          const result = await CardModel.bulkWrite(ops);
+          modified = result.modifiedCount ?? ops.length;
+        }
+      }
+
+      res.json({ prices, formula, modified });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 // Bots CRUD
 const botSchema = z.object({
@@ -954,7 +1219,7 @@ router.get("/assets", async (_req, res, next) => {
       GangStageModel.find({}, "name backgroundUrl").lean(),
       GangEnemyModel.find({}, "name animations").lean(),
       GangCardConfigModel.find({}, "cardId animations").populate("cardId", "name").lean(),
-      ProgressionConfigModel.findOne({ key: "default" }, "scenes").lean(),
+      ProgressionConfigModel.findOne({ configKey: "default" }, "scenes").lean(),
     ]);
 
     const usedAssets: UsedAssetEntry[] = [];
