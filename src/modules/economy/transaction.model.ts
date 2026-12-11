@@ -9,6 +9,12 @@ export type EconomyTxType =
   | "daily_contract_reward"
   | "daily_bonus_reward"
   | "season_reward"
+  | "street_siege_reward"
+  | "gang_reward"
+  | "level_reward"
+  | "energy_buy"
+  | "energy_spend"
+  | "card_upgrade"
   | "pack_buy"
   | "avatar_buy";
 
@@ -37,6 +43,12 @@ const economyTransactionSchema = new Schema<IEconomyTransaction>(
         "daily_contract_reward",
         "daily_bonus_reward",
         "season_reward",
+        "street_siege_reward",
+        "gang_reward",
+        "level_reward",
+        "energy_buy",
+        "energy_spend",
+        "card_upgrade",
         "pack_buy",
         "avatar_buy",
       ],

@@ -3,11 +3,8 @@ import { env } from "../../config/env.js";
 import { AppError } from "../../utils/errors.js";
 import { withOptionalTransaction } from "../../utils/transaction.js";
 import { EconomyTransactionModel } from "../economy/transaction.model.js";
-import {
-  computeLevelFromExp,
-  sanitizeUser,
-  UserModel,
-} from "../users/user.model.js";
+import { sanitizeUser, UserModel } from "../users/user.model.js";
+import { getProgressionConfig, grantExpWithLevelRewards } from "../progression/progression.service.js";
 import {
   ContractDifficulty,
   IObjectiveTemplate,
@@ -427,20 +424,14 @@ export async function claimContractReward(
     const user = await UserModel.findById(userId).session(session ?? null);
     if (!user) throw new AppError("User not found", 404);
 
-    const newExp = user.exp + targetContract.reward.exp;
-    const { level } = computeLevelFromExp(newExp);
-
     const updatedUser = (await UserModel.findByIdAndUpdate(
       userId,
-      {
-        $inc: {
-          coins: targetContract.reward.gold,
-          exp: targetContract.reward.exp,
-        },
-        $set: { level },
-      },
+      { $inc: { coins: targetContract.reward.gold } },
       { new: true, session: session ?? undefined }
     ))!;
+    const progressionConfig = await getProgressionConfig(session);
+    await grantExpWithLevelRewards({ user: updatedUser, expGain: targetContract.reward.exp, config: progressionConfig, session, referenceId: contractId });
+    await updatedUser.save({ session: session ?? undefined });
 
     await EconomyTransactionModel.create(
       [
@@ -513,17 +504,14 @@ export async function claimDailyBonus(
     if (!user) throw new AppError("User not found", 404);
 
     const bonus = updatedDoc.dailyBonus.reward;
-    const newExp = user.exp + bonus.exp;
-    const { level } = computeLevelFromExp(newExp);
-
     const updatedUser = (await UserModel.findByIdAndUpdate(
       userId,
-      {
-        $inc: { coins: bonus.gold, exp: bonus.exp },
-        $set: { level },
-      },
+      { $inc: { coins: bonus.gold } },
       { new: true, session: session ?? undefined }
     ))!;
+    const progressionConfig = await getProgressionConfig(session);
+    await grantExpWithLevelRewards({ user: updatedUser, expGain: bonus.exp, config: progressionConfig, session, referenceId: `${dateStr}:bonus` });
+    await updatedUser.save({ session: session ?? undefined });
 
     await EconomyTransactionModel.create(
       [

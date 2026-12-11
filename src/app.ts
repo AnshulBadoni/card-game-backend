@@ -14,6 +14,9 @@ import { inventoryRouter } from "./modules/inventory/inventory.routes.js";
 import { inboxRouter } from "./modules/inbox/inbox.routes.js";
 import { marketplaceRouter } from "./modules/marketplace/marketplace.routes.js";
 import { storiesRouter } from "./modules/stories/stories.routes.js";
+import { streetSiegeRouter } from "./modules/street-siege/streetSiege.routes.js";
+import { gangRouter } from "./modules/gang/gang.routes.js";
+import { progressionRouter } from "./modules/progression/progression.routes.js";
 import { seasonsRouter } from "./modules/seasons/seasons.routes.js";
 import { usersRouter } from "./modules/users/users.routes.js";
 import { mediaRouter } from "./modules/admin/media.routes.js";
@@ -32,6 +35,7 @@ export function createApp() {
       "x-media-kind",
       "x-file-name",
       "x-content-type",
+      "x-file-content-type",
     ],
   };
 
@@ -87,6 +91,9 @@ export function createApp() {
   app.use("/api/bots", botsRouter);
   app.use("/api/battles", battlesRouter);
   app.use("/api/stories", storiesRouter);
+  app.use("/api/street-siege", streetSiegeRouter);
+  app.use("/api/gang", gangRouter);
+  app.use("/api/progression", progressionRouter);
   app.use("/api/seasons", seasonsRouter);
   app.use("/api/dialogue", dialogueRouter);
   app.use("/api/daily-contracts", dailyContractsRouter);

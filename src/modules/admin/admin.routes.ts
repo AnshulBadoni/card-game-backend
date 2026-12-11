@@ -20,8 +20,17 @@ import { StoryModel } from "../stories/story.model.js";
 import { FetishModel } from "../users/fetish.model.js";
 import { AvatarModel } from "../users/avatar.model.js";
 import { CardPackModel } from "../marketplace/pack.model.js";
+import { SeasonModel } from "../seasons/season.model.js";
 import {
+  GangCardConfigModel,
+  GangEnemyModel,
+  GangStageModel,
+} from "../gang/gang.model.js";
+import { ProgressionConfigModel } from "../progression/progression.model.js";
+import {
+  deleteBackblazeFileVersion,
   deleteMediaFromBackblazeByUrl,
+  listBackblazeMedia,
   uploadMediaToBackblaze,
 } from "./backblaze.service.js";
 import { extractBackblazeObjectKey } from "./media-url.js";
@@ -270,7 +279,7 @@ const botSchema = z.object({
   name: z.string().min(1),
   title: z.string().min(1),
   avatarUrl: z.string().default(""),
-  difficulty: z.enum(["rookie", "pro", "boss"]),
+  difficulty: z.string().trim().min(1).max(40),
   personality: z.string().min(1).max(60),
   preferredAttribute: z.enum(["face", "ass", "kink", "breasts", "nasty", "pop"]),
   deckCardIds: z.array(z.string()).default([]),
@@ -281,6 +290,50 @@ const botSchema = z.object({
     onWin: z.string().min(1),
     onLose: z.string().min(1),
   }),
+});
+
+const generateBotDeckSchema = z.object({
+  targetOvr: z.number().int().min(1).max(100),
+  cardCount: z.number().int().min(1).max(6).default(5),
+  rarities: z.array(z.enum(["Common", "Rare", "Epic", "Legendary"])).optional(),
+  minOvr: z.number().int().min(1).max(100).optional(),
+  maxOvr: z.number().int().min(1).max(100).optional(),
+});
+
+router.post("/bots/generate-deck", validateBody(generateBotDeckSchema), async (req, res, next) => {
+  try {
+    const input = req.body as z.infer<typeof generateBotDeckSchema>;
+    const minOvr = input.minOvr ?? 1;
+    const maxOvr = input.maxOvr ?? 100;
+    if (minOvr > maxOvr) throw new AppError("Minimum OVR cannot exceed maximum OVR.", 400);
+    const query: any = { active: true, overall: { $gte: minOvr, $lte: maxOvr } };
+    if (input.rarities?.length) query.rarity = { $in: input.rarities };
+    const pool = await CardModel.find(query).select("_id overall rarity name").lean();
+    if (pool.length < input.cardCount) throw new AppError(`Only ${pool.length} eligible cards are available; ${input.cardCount} are required.`, 400);
+
+    let best: typeof pool = [];
+    let bestDifference = Number.POSITIVE_INFINITY;
+    // Randomized candidate sampling gives a varied deck while keeping generation bounded.
+    for (let attempt = 0; attempt < 5000; attempt += 1) {
+      const shuffled = [...pool];
+      for (let i = shuffled.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+      }
+      const candidate = shuffled.slice(0, input.cardCount);
+      const average = candidate.reduce((sum, card) => sum + card.overall, 0) / candidate.length;
+      const difference = Math.abs(average - input.targetOvr);
+      if (difference < bestDifference) {
+        best = candidate;
+        bestDifference = difference;
+        if (difference === 0) break;
+      }
+    }
+    const averageOvr = Math.round(best.reduce((sum, card) => sum + card.overall, 0) / best.length);
+    res.json({ deckCardIds: best.map((card) => card._id.toString()), cards: best.map((card) => ({ id: card._id.toString(), name: card.name, overall: card.overall, rarity: card.rarity })), averageOvr, difference: Number((averageOvr - input.targetOvr).toFixed(2)) });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.post("/bots", validateBody(botSchema), async (req, res, next) => {
@@ -357,10 +410,12 @@ const storySchema = z.object({
     .array(
       z.object({
         id: z.string().min(1),
+        type: z.enum(["dialogue", "battle", "end"]).optional().default("dialogue"),
         speaker: z.string().min(1),
         mood: z.string().default("confident"),
         text: z.string().min(1),
         sceneImageUrl: z.string().optional().default(""),
+        autoNextNodeId: z.string().optional().default(""),
         choices: z
           .array(
             z.object({
@@ -846,6 +901,195 @@ router.delete("/packs/:id", async (req, res, next) => {
     if (!pack) throw new AppError("Pack not found", 404);
     res.json({ deleted: true });
   } catch (err) { next(err); }
+});
+
+type UsedAssetEntry = {
+  url: string;
+  source: string;
+  entityName: string;
+  entityId: string;
+  field: string;
+  mediaKind: "image" | "video" | "audio" | "other";
+  isBackblaze: boolean;
+  b2Key: string | null;
+};
+
+function guessMediaKind(url: string, field: string): "image" | "video" | "audio" | "other" {
+  const lower = url.toLowerCase().split("?")[0];
+  if (/\.(mp4|webm|mov|m4v)$/.test(lower) || /video/i.test(field)) return "video";
+  if (/\.(mp3|wav|ogg|m4a|aac)$/.test(lower) || /music|sound|audio/i.test(field)) return "audio";
+  if (/\.(jpg|jpeg|png|webp|gif|avif|svg)$/.test(lower) || /portrait|avatar|banner|icon|image|background|thumbnail|animation/i.test(field)) {
+    return "image";
+  }
+  return "other";
+}
+
+router.get("/assets", async (_req, res, next) => {
+  try {
+    const [
+      b2Result,
+      cards,
+      bots,
+      stories,
+      avatars,
+      packs,
+      seasons,
+      gangStages,
+      gangEnemies,
+      gangCards,
+      progression,
+    ] = await Promise.all([
+      listBackblazeMedia()
+        .then((files) => ({ files, error: null as string | null }))
+        .catch((err: unknown) => ({
+          files: [],
+          error: err instanceof Error ? err.message : "Failed to list Backblaze files",
+        })),
+      CardModel.find({}, "name portraitUrl winVideoUrl loseVideoUrl winVideoUrls loseVideoUrls").lean(),
+      BotModel.find({}, "name avatarUrl bannerUrl winVideoUrl loseVideoUrl").lean(),
+      StoryModel.find({}, "title thumbnailUrl backgroundUrl nodes.id nodes.sceneImageUrl").lean(),
+      AvatarModel.find({}, "name imageUrl").lean(),
+      CardPackModel.find({}, "name imageUrl").lean(),
+      SeasonModel.find({}, "name bannerUrl iconUrl encounters").lean(),
+      GangStageModel.find({}, "name backgroundUrl").lean(),
+      GangEnemyModel.find({}, "name animations").lean(),
+      GangCardConfigModel.find({}, "cardId animations").populate("cardId", "name").lean(),
+      ProgressionConfigModel.findOne({ key: "default" }, "scenes").lean(),
+    ]);
+
+    const usedAssets: UsedAssetEntry[] = [];
+    const pushAsset = (
+      rawUrl: unknown,
+      source: string,
+      entityName: string,
+      entityId: string,
+      field: string
+    ) => {
+      if (typeof rawUrl !== "string") return;
+      const url = rawUrl.trim();
+      if (!url) return;
+      const b2Key = extractBackblazeObjectKey(url);
+      usedAssets.push({
+        url,
+        source,
+        entityName: entityName || entityId,
+        entityId,
+        field,
+        mediaKind: guessMediaKind(url, field),
+        isBackblaze: Boolean(b2Key),
+        b2Key,
+      });
+    };
+
+    for (const c of cards) {
+      const id = String(c._id);
+      pushAsset(c.portraitUrl, "Cards", c.name, id, "portraitUrl");
+      pushAsset(c.winVideoUrl, "Cards", c.name, id, "winVideoUrl");
+      pushAsset(c.loseVideoUrl, "Cards", c.name, id, "loseVideoUrl");
+      (c.winVideoUrls ?? []).forEach((u, i) => pushAsset(u, "Cards", c.name, id, `winVideoUrls[${i}]`));
+      (c.loseVideoUrls ?? []).forEach((u, i) => pushAsset(u, "Cards", c.name, id, `loseVideoUrls[${i}]`));
+    }
+
+    for (const b of bots) {
+      const id = String(b._id);
+      pushAsset(b.avatarUrl, "Bots", b.name, id, "avatarUrl");
+      pushAsset(b.bannerUrl, "Bots", b.name, id, "bannerUrl");
+      pushAsset(b.winVideoUrl, "Bots", b.name, id, "winVideoUrl");
+      pushAsset(b.loseVideoUrl, "Bots", b.name, id, "loseVideoUrl");
+    }
+
+    for (const s of stories) {
+      const id = String(s._id);
+      pushAsset(s.thumbnailUrl, "Stories", s.title, id, "thumbnailUrl");
+      pushAsset(s.backgroundUrl, "Stories", s.title, id, "backgroundUrl");
+      for (const n of s.nodes ?? []) {
+        pushAsset(n.sceneImageUrl, "Stories", s.title, id, `node:${n.id}.sceneImageUrl`);
+      }
+    }
+
+    for (const a of avatars) {
+      pushAsset(a.imageUrl, "Avatars", a.name, String(a._id), "imageUrl");
+    }
+
+    for (const p of packs) {
+      pushAsset(p.imageUrl, "Packs", p.name, String(p._id), "imageUrl");
+    }
+
+    for (const se of seasons) {
+      const id = String(se._id);
+      pushAsset(se.bannerUrl, "Seasons", se.name, id, "bannerUrl");
+      pushAsset(se.iconUrl, "Seasons", se.name, id, "iconUrl");
+      for (const enc of se.encounters ?? []) {
+        const scenes = enc.storyScenes;
+        if (!scenes) continue;
+        for (const key of ["firstEncounter", "firstLoss", "firstVictory"] as const) {
+          const sc = scenes[key];
+          if (!sc) continue;
+          const prefix = `${enc.name} (${key})`;
+          pushAsset(sc.backgroundUrl, "Seasons", se.name, id, `${prefix}.backgroundUrl`);
+          pushAsset(sc.portraitUrl, "Seasons", se.name, id, `${prefix}.portraitUrl`);
+          pushAsset(sc.musicUrl, "Seasons", se.name, id, `${prefix}.musicUrl`);
+          pushAsset(sc.soundUrl, "Seasons", se.name, id, `${prefix}.soundUrl`);
+          for (const n of sc.nodes ?? []) {
+            pushAsset(n.portraitUrl, "Seasons", se.name, id, `${prefix}.node:${n.id}.portraitUrl`);
+          }
+        }
+      }
+    }
+
+    for (const st of gangStages) {
+      pushAsset(st.backgroundUrl, "Gang Stages", st.name, String(st._id), "backgroundUrl");
+    }
+
+    for (const en of gangEnemies) {
+      const id = String(en._id);
+      pushAsset(en.animations?.walk, "Gang Enemies", en.name, id, "animations.walk");
+      pushAsset(en.animations?.attack, "Gang Enemies", en.name, id, "animations.attack");
+      pushAsset(en.animations?.hit, "Gang Enemies", en.name, id, "animations.hit");
+      pushAsset(en.animations?.special, "Gang Enemies", en.name, id, "animations.special");
+    }
+
+    for (const gc of gangCards) {
+      const populatedCard = gc.cardId as unknown as { _id?: unknown; name?: string } | null;
+      const cardName = populatedCard?.name || String(gc.cardId);
+      const id = String(gc._id);
+      pushAsset(gc.animations?.idle, "Gang Cards", cardName, id, "animations.idle");
+      pushAsset(gc.animations?.attack, "Gang Cards", cardName, id, "animations.attack");
+    }
+
+    for (const sc of progression?.scenes ?? []) {
+      pushAsset(sc.assetUrl, "Progression Scenes", sc.name, sc.sceneId, `${sc.category} (Lv ${sc.requiredCardLevel})`);
+    }
+
+    const usedB2Keys = new Set(usedAssets.map((a) => a.b2Key).filter((k): k is string => Boolean(k)));
+    const b2Files = b2Result.files.map((f) => ({
+      ...f,
+      inUse: usedB2Keys.has(f.fileName),
+    }));
+
+    res.json({
+      b2Files,
+      b2Error: b2Result.error,
+      usedAssets,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const deleteB2FileSchema = z.object({
+  fileName: z.string().min(1),
+  fileId: z.string().min(1),
+});
+
+router.delete("/assets/b2", validateBody(deleteB2FileSchema), async (req, res, next) => {
+  try {
+    const { fileName, fileId } = req.body as z.infer<typeof deleteB2FileSchema>;
+    await deleteBackblazeFileVersion(fileName, fileId);
+    res.json({ deleted: true });
+  } catch (err) {
+    next(err);
+  }
 });
 
 export const adminRouter = router;

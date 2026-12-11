@@ -1,6 +1,6 @@
 import mongoose, { Document, Schema } from "mongoose";
 
-export type BotDifficulty = "rookie" | "pro" | "boss";
+export type BotDifficulty = string;
 export type BotKind = "bot" | "villain";
 export type BotPersonality = string;
 export type BattleAttribute = "face" | "ass" | "kink" | "breasts" | "nasty" | "pop";
@@ -14,6 +14,7 @@ export interface IBot extends Document {
   title: string;
   avatarUrl: string;
   difficulty: BotDifficulty;
+  rankId?: string;
   personality: BotPersonality;
   preferredAttribute: BattleAttribute;
   deckCardIds: mongoose.Types.ObjectId[];
@@ -38,11 +39,8 @@ const botSchema = new Schema<IBot>(
     name: { type: String, required: true, trim: true },
     title: { type: String, required: true, trim: true },
     avatarUrl: { type: String, default: "" },
-    difficulty: {
-      type: String,
-      enum: ["rookie", "pro", "boss"],
-      default: "rookie",
-    },
+    difficulty: { type: String, required: true, trim: true, maxlength: 40, default: "rookie" },
+    rankId: { type: String, default: "" },
     personality: {
       type: String,
       default: "balanced",
@@ -78,6 +76,7 @@ export function formatBot(bot: IBot) {
     title: bot.title,
     avatarUrl: bot.avatarUrl,
     difficulty: bot.difficulty,
+    rankId: bot.rankId ?? "",
     personality: bot.personality,
     preferredAttribute: bot.preferredAttribute,
     deckCardIds: bot.deckCardIds.map((id) => id.toString()),

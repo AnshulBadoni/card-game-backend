@@ -9,6 +9,11 @@ import { recordDailyContractEvents } from "../daily-contracts/dailyContracts.ser
 import { EconomyTransactionModel } from "../economy/transaction.model.js";
 import { InventoryModel } from "../inventory/inventory.model.js";
 import { sanitizeUser, UserModel } from "../users/user.model.js";
+import {
+  computeLevelWithConfig,
+  getProgressionConfig,
+  getRarityRequiredLevel,
+} from "../progression/progression.service.js";
 import { AvatarModel, AvatarOwnershipModel } from "../users/avatar.model.js";
 import { CardPackModel, PackInventoryModel, packRarities } from "./pack.model.js";
 
@@ -60,20 +65,34 @@ router.post("/packs/:id/buy", requireAuth, async (req: AuthedRequest, res, next)
   } catch (err) { next(err); }
 });
 
+const DUPLICATE_SHARDS_BY_RARITY: Record<string, number> = {
+  Common: 5,
+  Rare: 15,
+  Epic: 35,
+  Legendary: 80,
+};
+const PITY_THRESHOLD = 7;
+
 router.post("/packs/:id/open", requireAuth, async (req: AuthedRequest, res, next) => {
   try {
     // Existing purchased packs remain openable even if the admin hides the pack from Market.
     const pack = await CardPackModel.findById(req.params.id);
     if (!pack) throw new AppError("Pack not found", 404);
     const userId = req.auth!.userId;
+    const currentUser = await UserModel.findById(userId);
+    if (!currentUser) throw new AppError("User not found", 404);
+
     const { random, guaranteed } = packRarities(pack.tier);
     const allowedIds = pack.cardPoolIds?.length ? pack.cardPoolIds : undefined;
-    const [randomPool, guaranteedPool] = await Promise.all([
+    const [randomPool, guaranteedPool, epicPityPool] = await Promise.all([
       CardModel.find({ active: true, rarity: random, ...(allowedIds ? { _id: { $in: allowedIds } } : {}) }),
       CardModel.find({ active: true, rarity: guaranteed, ...(allowedIds ? { _id: { $in: allowedIds } } : {}) }),
+      (currentUser.packPityCounter ?? 0) + 1 >= PITY_THRESHOLD &&
+      (guaranteed === "Common" || guaranteed === "Rare")
+        ? CardModel.find({ active: true, rarity: "Epic" })
+        : Promise.resolve([]),
     ]);
-    // Pick the guaranteed card first, then draw three distinct cards excluding it.
-    // For Common packs both pools are Common, so four unique Common cards are required.
+    // Pick the guaranteed card first (upgraded to Epic if pity triggered), then draw three distinct cards excluding it.
     if (!guaranteedPool.length) throw new AppError(`This pack is not configured: it needs an active ${guaranteed} guaranteed card`, 400);
     const shuffled = <T,>(items: T[]) => {
       const result = [...items];
@@ -83,7 +102,11 @@ router.post("/packs/:id/open", requireAuth, async (req: AuthedRequest, res, next
       }
       return result;
     };
-    const guaranteedCard = shuffled(guaranteedPool)[0];
+
+    const pityTriggered = epicPityPool.length > 0;
+    const guaranteedCard = pityTriggered
+      ? shuffled(epicPityPool)[0]
+      : shuffled(guaranteedPool)[0];
     const guaranteedId = guaranteedCard._id.toString();
     const distinctRandomPool = randomPool.filter(card => card._id.toString() !== guaranteedId);
     if (distinctRandomPool.length < 3) {
@@ -93,16 +116,75 @@ router.post("/packs/:id/open", requireAuth, async (req: AuthedRequest, res, next
     if (new Set(opened.map(card => card._id.toString())).size !== 4) {
       throw new AppError("Pack configuration did not produce four unique cards. No pack was consumed.", 400);
     }
+
+    const hasHighRarity = opened.some(
+      (c) => c.rarity === "Epic" || c.rarity === "Legendary"
+    );
+
     const result = await withOptionalTransaction(async (session) => {
-      const packInv = await PackInventoryModel.findOneAndUpdate({ userId, packId: pack._id, quantity: { $gte: 1 } }, { $inc: { quantity: -1 } }, { new: true, session: session ?? undefined });
+      const packInv = await PackInventoryModel.findOneAndUpdate(
+        { userId, packId: pack._id, quantity: { $gte: 1 } },
+        { $inc: { quantity: -1 } },
+        { new: true, session: session ?? undefined }
+      );
       if (!packInv) throw new AppError("You do not have this pack", 400);
       if (packInv.quantity <= 0) await PackInventoryModel.deleteOne({ _id: packInv._id }, { session: session ?? undefined });
+
+      const existingOwned = await InventoryModel.find({
+        userId,
+        cardId: { $in: opened.map((c) => c._id) },
+        quantity: { $gt: 0 },
+      }).session(session ?? null);
+      const ownedSet = new Set(existingOwned.map((e) => e.cardId.toString()));
+
+      let totalShardsGained = 0;
+      const pulls: Array<{
+        card: ReturnType<typeof formatCard>;
+        isNew: boolean;
+        shardsGained: number;
+      }> = [];
+
       for (const card of opened) {
-        await InventoryModel.findOneAndUpdate({ userId, cardId: card._id }, { $inc: { quantity: 1 } }, { upsert: true, new: true, session: session ?? undefined });
+        const cardIdStr = card._id.toString();
+        const isDuplicate = ownedSet.has(cardIdStr);
+        if (isDuplicate) {
+          const shardsGained = DUPLICATE_SHARDS_BY_RARITY[card.rarity] ?? 5;
+          totalShardsGained += shardsGained;
+          pulls.push({ card: formatCard(card), isNew: false, shardsGained });
+        } else {
+          ownedSet.add(cardIdStr);
+          await InventoryModel.findOneAndUpdate(
+            { userId, cardId: card._id },
+            { $inc: { quantity: 1 }, $setOnInsert: { stars: 1 } },
+            { upsert: true, new: true, session: session ?? undefined }
+          );
+          pulls.push({ card: formatCard(card), isNew: true, shardsGained: 0 });
+        }
       }
-      return opened;
+
+      const nextPity = hasHighRarity ? 0 : (currentUser.packPityCounter ?? 0) + 1;
+      const updatedUser = await UserModel.findByIdAndUpdate(
+        userId,
+        {
+          ...(totalShardsGained > 0 ? { $inc: { shards: totalShardsGained } } : {}),
+          $set: { packPityCounter: nextPity },
+        },
+        { new: true, session: session ?? undefined }
+      );
+      if (!updatedUser) throw new AppError("User not found", 404);
+
+      return { pulls, totalShardsGained, updatedUser };
     });
-    res.json({ cards: result.map(formatCard), remainingPacks: await PackInventoryModel.findOne({ userId, packId: pack._id }).then((x) => x?.quantity ?? 0) });
+
+    const remainingPacks = await PackInventoryModel.findOne({ userId, packId: pack._id }).then((x) => x?.quantity ?? 0);
+    res.json({
+      cards: result.pulls.map((p) => p.card),
+      pulls: result.pulls,
+      totalShardsGained: result.totalShardsGained,
+      pityTriggered,
+      user: sanitizeUser(result.updatedUser),
+      remainingPacks,
+    });
   } catch (err) { next(err); }
 });
 
@@ -134,6 +216,23 @@ router.post(
 
       const card = await CardModel.findOne({ _id: cardId, active: true });
       if (!card) throw new AppError("Card not found in market", 404);
+
+      const [buyer, progCfg] = await Promise.all([
+        UserModel.findById(userId),
+        getProgressionConfig(),
+      ]);
+      if (!buyer) throw new AppError("User not found", 404);
+      const buyerLevel = computeLevelWithConfig(buyer.exp, progCfg.expPerLevel).level;
+      const rarityGate = getRarityRequiredLevel(card.rarity, progCfg.rarityUnlocks);
+      if (!rarityGate.allowed) {
+        throw new AppError(rarityGate.reason || "This rarity is unavailable", 403);
+      }
+      if (buyerLevel < rarityGate.requiredLevel) {
+        throw new AppError(
+          `${card.rarity} cards unlock in the Market at Account Level ${rarityGate.requiredLevel} (you are Level ${buyerLevel}).`,
+          403
+        );
+      }
 
       const result = await withOptionalTransaction(async (session) => {
         const updatedUser = await UserModel.findOneAndUpdate(

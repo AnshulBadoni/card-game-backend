@@ -24,7 +24,16 @@ import {
 import { buildDynamicNarrative } from "../dialogue/dialogue.service.js";
 import { EconomyTransactionModel } from "../economy/transaction.model.js";
 import { InventoryModel } from "../inventory/inventory.model.js";
-import { computeLevelFromExp, sanitizeUser, UserModel } from "../users/user.model.js";
+import { sanitizeUser, UserModel } from "../users/user.model.js";
+import { IdempotencyRecordModel } from "../progression/progression.model.js";
+import {
+  ActivityEnergyKey,
+  computeLevelWithConfig,
+  deductActivityEnergy,
+  getBotRequiredRank,
+  getProgressionConfig,
+  grantExpWithLevelRewards,
+} from "../progression/progression.service.js";
 import { BattleMode, BattleModel } from "./battle.model.js";
 import { SeasonModel, UserSeasonProgressModel } from "../seasons/season.model.js";
 
@@ -50,6 +59,8 @@ const startBattleSchema = z.object({
   storyId: z.string().optional(),
   seasonId: z.string().optional(),
   seasonEncounterId: z.string().optional(),
+  offlinePractice: z.boolean().optional().default(false),
+  idempotencyKey: z.string().max(80).optional(),
 }).refine((v) => Boolean(v.seasonId) === Boolean(v.seasonEncounterId), { message: "Season and encounter must be supplied together" });
 
 const playRoundSchema = z.object({
@@ -163,10 +174,22 @@ router.post(
   validateBody(startBattleSchema),
   async (req: AuthedRequest, res, next) => {
     try {
-      const { mode, botId, playerCardIds, storyId, seasonId, seasonEncounterId } = req.body as z.infer<
+      const { mode, botId, playerCardIds, storyId, seasonId, seasonEncounterId, offlinePractice, idempotencyKey } = req.body as z.infer<
         typeof startBattleSchema
       >;
       const userId = req.auth!.userId;
+
+      if (idempotencyKey) {
+        const existingIdem = await IdempotencyRecordModel.findOne({
+          userId,
+          actionType: "battle_start",
+          idempotencyKey,
+        });
+        if (existingIdem?.responseJson) {
+          res.status(201).json(existingIdem.responseJson);
+          return;
+        }
+      }
 
       const bot = await BotModel.findOne({ _id: botId, active: true });
       if (!bot) throw new AppError("AI opponent not found", 404);
@@ -248,6 +271,39 @@ router.post(
       }
 
       const user = await UserModel.findById(userId);
+      if (!user) throw new AppError("User not found", 404);
+      const progCfg = await getProgressionConfig();
+      const playerLevel = computeLevelWithConfig(user.exp, progCfg.expPerLevel).level;
+
+      if (!storyId && !seasonId && !offlinePractice) {
+        const rankReq = getBotRequiredRank(bot, progCfg.botRanks);
+        if (playerLevel < rankReq.requiredLevel) {
+          throw new AppError(
+            `${bot.name} (${rankReq.rankName}) unlocks at Account Level ${rankReq.requiredLevel} (you are Level ${playerLevel}).`,
+            403
+          );
+        }
+      }
+
+      const activityKey: ActivityEnergyKey = offlinePractice
+        ? "offline_practice"
+        : storyId
+        ? "story"
+        : mode === "survival"
+        ? "survival"
+        : ["boss", "expert", "master", "elite", "champion", "legendary", "professional", "pro", "super-expert"].includes(String(bot.difficulty).toLowerCase())
+        ? "expert_ai"
+        : ["advanced", "intermediate", "semi-pro", "amateur"].includes(String(bot.difficulty).toLowerCase())
+        ? "intermediate_ai"
+        : "normal_ai";
+
+      await deductActivityEnergy({
+        userId,
+        activity: activityKey,
+        description: `Started ${mode} vs ${bot.name}`,
+        referenceId: bot._id.toString(),
+      });
+
       const userFetish = user?.selectedFetish || "any";
       const relationVars = await buildRelationVars(user?.relationshipSlots ?? []);
 
@@ -449,7 +505,13 @@ router.post(
           ? aliveAi
           : aiDeckCards;
 
-      const playerVal = playerCard.attributes[effectiveAttribute];
+      const playerInvItem = await InventoryModel.findOne({
+        userId,
+        cardId: playerCard._id,
+        quantity: { $gt: 0 },
+      });
+      const starBonus = ((playerInvItem?.stars ?? 1) - 1) * 2;
+      const playerVal = playerCard.attributes[effectiveAttribute] + starBonus;
       let aiCard: ICard;
       if (battle.turnOwner === "ai" && battle.pendingAiMove) {
         aiCard =
@@ -598,6 +660,7 @@ router.post(
       let matchWinner: "player" | "ai" | "draw" | undefined;
       let rewardCoins = 0;
       let rewardExp = 0;
+      let rewardShards = 0;
       let closingNarrative = "";
       let endStoryDialogue = "";
 
@@ -620,15 +683,19 @@ router.post(
           // Do not also pay the bot's generic rewards for the same victory.
           rewardCoins = 0;
           rewardExp = 0;
+          rewardShards = matchWinner === "player" ? 5 : 3;
         } else if (matchWinner === "player") {
           rewardCoins = bot.rewardCoins;
           rewardExp = bot.rewardExp;
+          rewardShards = 5;
         } else if (matchWinner === "draw") {
           rewardCoins = Math.round(bot.rewardCoins * 0.4);
           rewardExp = Math.round(bot.rewardExp * 0.5);
+          rewardShards = 3;
         } else {
           rewardCoins = Math.max(15, Math.round(bot.rewardCoins * 0.2));
           rewardExp = Math.max(15, Math.round(bot.rewardExp * 0.3));
+          rewardShards = 3;
         }
 
         closingNarrative = await buildDynamicNarrative(
@@ -777,24 +844,38 @@ router.post(
               { new: true, session: session ?? undefined }
             );
 
+            let levelUpReward: {
+              leveledUpTo: number | null;
+              levelGoldAwarded: number;
+              levelRewardDetails: { level: number; gold: number; tier: string }[];
+            } = { leveledUpTo: null, levelGoldAwarded: 0, levelRewardDetails: [] };
+
             if (rewardedBattle) {
               awardedNow = true;
-              const newExp = u.exp + rewardExp;
-              const { level } = computeLevelFromExp(newExp);
-              u = (await UserModel.findByIdAndUpdate(
+              const progCfg = await getProgressionConfig(session);
+              const updatedUserDoc = (await UserModel.findByIdAndUpdate(
                 userId,
                 {
                   $inc: {
                     coins: rewardCoins,
-                    exp: rewardExp,
+                    shards: rewardShards,
                     "stats.battlesPlayed": 1,
                     "stats.wins": matchWinner === "player" ? 1 : 0,
                     "stats.losses": matchWinner === "ai" ? 1 : 0,
                   },
-                  $set: { level },
                 },
                 { new: true, session: session ?? undefined }
               ))!;
+
+              levelUpReward = await grantExpWithLevelRewards({
+                user: updatedUserDoc,
+                expGain: rewardExp,
+                config: progCfg,
+                session,
+                referenceId: battle._id.toString(),
+              });
+              await updatedUserDoc.save({ session: session ?? undefined });
+              u = updatedUserDoc;
 
               await EconomyTransactionModel.create(
                 [
@@ -922,8 +1003,9 @@ router.post(
             if (seasonGold || seasonExp) {
               const seasonUser = await UserModel.findById(userId);
               if (seasonUser) {
-                seasonUser.coins += seasonGold; seasonUser.exp += seasonExp;
-                seasonUser.level = computeLevelFromExp(seasonUser.exp).level;
+                seasonUser.coins += seasonGold;
+                const seasonProgressionConfig = await getProgressionConfig();
+                await grantExpWithLevelRewards({ user: seasonUser, expGain: seasonExp, config: seasonProgressionConfig, referenceId: `${season._id}:${encounter.id}:${battle._id}` });
                 await seasonUser.save(); finalUser = seasonUser;
                 if (seasonGold) await EconomyTransactionModel.create({ userId, type: "season_reward", amount: seasonGold, balanceAfter: seasonUser.coins, description: `Season encounter: ${encounter.name}`, referenceId: `${season._id}:${encounter.id}:${battle._id}` });
                 rewardCoins += seasonGold;
@@ -1032,6 +1114,51 @@ router.post(
         (matchWinner === "player" ? bot.loseVideoUrl : bot.winVideoUrl) ||
         fallbackEndVideo;
 
+      const playerDeckCardsForPower = isComplete
+        ? await CardModel.find({ _id: { $in: battle.playerDeckCardIds } }).select("overall")
+        : [];
+      const deckPower = playerDeckCardsForPower.length
+        ? Math.round(
+            playerDeckCardsForPower.reduce((s, c) => s + c.overall, 0) /
+              playerDeckCardsForPower.length
+          )
+        : undefined;
+      const recommendedPower =
+        isComplete && aiDeckCards.length
+          ? Math.round(
+              aiDeckCards.reduce((s, c) => s + c.overall, 0) / aiDeckCards.length
+            )
+          : undefined;
+
+      let unlockedScene: {
+        sceneId: string;
+        name: string;
+        cardId: string;
+        category: string;
+        assetUrl: string;
+      } | null = null;
+      if (isComplete && (matchWinner === "player" || matchWinner === "ai")) {
+        const targetCategory = matchWinner === "player" ? "victory" : "defeat";
+        const [progCfg, invRows] = await Promise.all([
+          getProgressionConfig(),
+          InventoryModel.find({
+            userId,
+            cardId: { $in: updatedBattle.playerDeckCardIds },
+          }).select("cardId unlockedSceneIds"),
+        ]);
+        const unlockedIds = new Set(invRows.flatMap((r) => r.unlockedSceneIds ?? []));
+        const candidates = progCfg.scenes.filter(
+          (s) =>
+            s.enabled &&
+            s.category === targetCategory &&
+            unlockedIds.has(s.sceneId)
+        );
+        if (candidates.length > 0) {
+          unlockedScene =
+            candidates[Math.floor(Math.random() * candidates.length)];
+        }
+      }
+
       res.json({
         roundResult: {
           ...roundRecord,
@@ -1061,9 +1188,13 @@ router.post(
           winner: updatedBattle.winner,
           rewardCoins,
           rewardExp,
+          rewardShards,
+          deckPower,
+          recommendedPower,
           endStoryDialogue,
           endVideoUrl,
           seasonVictoryScene,
+          unlockedScene,
         },
         user: sanitizeUser(finalUser),
       });

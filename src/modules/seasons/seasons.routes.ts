@@ -5,7 +5,8 @@ import { validateBody } from "../../middleware/validate.js";
 import { AppError } from "../../utils/errors.js";
 import { SeasonModel, UserSeasonProgressModel } from "./season.model.js";
 import { BotModel } from "../bots/bot.model.js";
-import { UserModel, computeLevelFromExp, sanitizeUser } from "../users/user.model.js";
+import { UserModel, sanitizeUser } from "../users/user.model.js";
+import { getProgressionConfig, grantExpWithLevelRewards } from "../progression/progression.service.js";
 import { InventoryModel } from "../inventory/inventory.model.js";
 import { CardModel } from "../cards/card.model.js";
 import { EconomyTransactionModel } from "../economy/transaction.model.js";
@@ -153,9 +154,10 @@ router.post("/:seasonId/rewards/:rewardId/claim", async (req: AuthedRequest, res
         await InventoryModel.findOneAndUpdate({ userId: user._id, cardId: card._id }, { $inc: { quantity: reward.quantity }, $setOnInsert: { userId: user._id, cardId: card._id } }, { upsert: true, new: true });
       }
     }
-    const nextExp = user.exp + exp;
-    const { level } = computeLevelFromExp(nextExp);
-    user.coins += gold; user.exp = nextExp; user.level = level; await user.save();
+    user.coins += gold;
+    const progressionConfig = await getProgressionConfig();
+    await grantExpWithLevelRewards({ user, expGain: exp, config: progressionConfig, referenceId: `${season._id}:${milestone.id}` });
+    await user.save();
     if (gold) await EconomyTransactionModel.create({ userId: user._id, type: "season_reward", amount: gold, balanceAfter: user.coins, description: `Season reward: ${season.name}`, referenceId: `${season._id}:${milestone.id}` });
     res.json({ claimed: true, user: sanitizeUser(user), progress: { points: progress.points, goldEarned: progress.goldEarned ?? 0, claimedRewardIds: progress.claimedRewardIds } });
   } catch (err) { next(err); }

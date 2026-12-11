@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { env } from "../../config/env.js";
 import { AuthedRequest, requireAuth } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { AppError } from "../../utils/errors.js";
@@ -161,5 +162,117 @@ router.patch(
     }
   }
 );
+
+function dateKeyOffset(daysOffset: number): string {
+  const d = new Date(Date.now() + daysOffset * 86_400_000);
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: env.dailyResetTimezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(d);
+}
+
+router.post("/daily-claim", requireAuth, async (req: AuthedRequest, res, next) => {
+  try {
+    const user = await UserModel.findById(req.auth!.userId);
+    if (!user) throw new AppError("User not found", 404);
+
+    const today = dateKeyOffset(0);
+    const yesterday = dateKeyOffset(-1);
+    const twoDaysAgo = dateKeyOffset(-2);
+
+    if (user.lastDailyClaimDate === today) {
+      throw new AppError("Today's daily streak reward is already claimed", 400);
+    }
+
+    let nextStreak = 1;
+    let graceDayUsed = false;
+    if (user.lastDailyClaimDate === yesterday) {
+      nextStreak = (user.dailyStreak ?? 0) + 1;
+    } else if (
+      user.lastDailyClaimDate === twoDaysAgo &&
+      (user.dailyStreak ?? 0) > 0 &&
+      user.streakFreezeUsedDate !== yesterday
+    ) {
+      // Grace day preserves streak when only 1 day was missed
+      nextStreak = (user.dailyStreak ?? 0) + 1;
+      graceDayUsed = true;
+      user.streakFreezeUsedDate = yesterday;
+    }
+
+    const rewardCoins = 50 + Math.min(nextStreak, 7) * 15;
+    const rewardShards = 3;
+    const tomorrowCoins = 50 + Math.min(nextStreak + 1, 7) * 15;
+
+    user.dailyStreak = nextStreak;
+    user.lastDailyClaimDate = today;
+    user.coins += rewardCoins;
+    user.shards = (user.shards ?? 0) + rewardShards;
+    await user.save();
+
+    res.json({
+      user: sanitizeUser(user),
+      rewardCoins,
+      rewardShards,
+      tomorrowCoins,
+      graceDayUsed,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post(
+  "/wishlist/toggle",
+  requireAuth,
+  validateBody(z.object({ cardId: z.string().min(1) })),
+  async (req: AuthedRequest, res, next) => {
+    try {
+      const { cardId } = req.body as { cardId: string };
+      const user = await UserModel.findById(req.auth!.userId);
+      if (!user) throw new AppError("User not found", 404);
+
+      const list = user.wishlistCardIds ?? [];
+      const exists = list.some((id) => id.toString() === cardId);
+      if (exists) {
+        user.wishlistCardIds = list.filter((id) => id.toString() !== cardId);
+      } else {
+        const cardExists = await CardModel.exists({ _id: cardId, active: true });
+        if (!cardExists) throw new AppError("Card not found", 404);
+        user.wishlistCardIds = [...list, cardId as any];
+      }
+      await user.save();
+      res.json({ user: sanitizeUser(user), wishlisted: !exists });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get("/leaderboard", requireAuth, async (_req, res, next) => {
+  try {
+    const users = await UserModel.find({})
+      .sort({ "stats.wins": -1, level: -1, exp: -1 })
+      .limit(15)
+      .select("username level stats avatarId")
+      .populate<{ avatarId: { imageUrl?: string } | null }>("avatarId", "imageUrl");
+
+    res.json({
+      leaderboard: users.map((u, idx) => ({
+        rank: idx + 1,
+        id: u._id.toString(),
+        username: u.username,
+        level: u.level,
+        wins: u.stats?.wins ?? 0,
+        losses: u.stats?.losses ?? 0,
+        battlesPlayed: u.stats?.battlesPlayed ?? 0,
+        avatarUrl: u.avatarId?.imageUrl ?? "",
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 export const usersRouter = router;

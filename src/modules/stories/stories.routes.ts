@@ -5,7 +5,8 @@ import { withOptionalTransaction } from "../../utils/transaction.js";
 import { formatBot, IBot } from "../bots/bot.model.js";
 import { EconomyTransactionModel } from "../economy/transaction.model.js";
 import { InventoryModel } from "../inventory/inventory.model.js";
-import { computeLevelFromExp, sanitizeUser, UserModel } from "../users/user.model.js";
+import { sanitizeUser, UserModel } from "../users/user.model.js";
+import { getProgressionConfig, grantExpWithLevelRewards } from "../progression/progression.service.js";
 import { StoryModel } from "./story.model.js";
 import { CardModel } from "../cards/card.model.js";
 
@@ -111,9 +112,6 @@ router.post("/:id/complete", requireAuth, async (req: AuthedRequest, res, next) 
         return { user, firstClear: false };
       }
 
-      const newExp = user.exp + story.rewardExp;
-      const { level } = computeLevelFromExp(newExp);
-
       const updatedUser = await UserModel.findOneAndUpdate(
         {
           _id: userId,
@@ -121,8 +119,7 @@ router.post("/:id/complete", requireAuth, async (req: AuthedRequest, res, next) 
         },
         {
           $addToSet: { completedStoryIds: story._id },
-          $inc: { coins: story.rewardCoins, exp: story.rewardExp },
-          $set: { level },
+          $inc: { coins: story.rewardCoins },
         },
         { new: true, session: session ?? undefined }
       );
@@ -130,6 +127,10 @@ router.post("/:id/complete", requireAuth, async (req: AuthedRequest, res, next) 
       if (!updatedUser) {
         return { user, firstClear: false };
       }
+
+      const progressionConfig = await getProgressionConfig(session);
+      await grantExpWithLevelRewards({ user: updatedUser, expGain: story.rewardExp, config: progressionConfig, session, referenceId: story._id.toString() });
+      await updatedUser.save({ session: session ?? undefined });
 
       if (story.rewardCardId) {
         await InventoryModel.findOneAndUpdate(

@@ -1,7 +1,10 @@
 import { Router } from "express";
-import { AuthedRequest, requireAuth } from "../../middleware/auth.js";
+import { AuthedRequest, requireAuth, requireAdmin } from "../../middleware/auth.js";
+import { z } from "zod";
+import { validateBody } from "../../middleware/validate.js";
 import { AppError } from "../../utils/errors.js";
-import { UserModel, computeLevelFromExp, sanitizeUser } from "../users/user.model.js";
+import { UserModel, sanitizeUser } from "../users/user.model.js";
+import { getProgressionConfig, grantExpWithLevelRewards } from "../progression/progression.service.js";
 import { InventoryModel } from "../inventory/inventory.model.js";
 import { CardModel } from "../cards/card.model.js";
 import { EconomyTransactionModel } from "../economy/transaction.model.js";
@@ -10,11 +13,23 @@ import { processSeasonStartNotifications } from "./inbox.service.js";
 
 const router = Router();
 router.use(requireAuth);
+const broadcastSchema = z.object({ title: z.string().trim().min(1).max(100), message: z.string().trim().max(2000).default(""), gifUrl: z.string().trim().url().optional().or(z.literal("")) });
 const present = (n: any) => ({
-  id: n._id.toString(), kind: n.kind, title: n.title, message: n.message,
+  id: n._id.toString(), kind: n.kind, title: n.title, message: n.message, gifUrl: n.gifUrl ?? "",
   rewards: (n.rewards ?? []).map((r: any) => ({ type: r.type, quantity: r.quantity, cardId: r.cardId?.toString() })),
   readAt: n.readAt ?? null, claimedAt: n.claimedAt ?? null, createdAt: n.createdAt,
 });
+
+router.post("/admin/broadcast", requireAdmin, validateBody(broadcastSchema), async (req: AuthedRequest, res, next) => {
+  try {
+    const { title, message, gifUrl } = req.body as z.infer<typeof broadcastSchema>;
+    const users = await UserModel.find({ role: "player" }).select("_id").lean();
+    if (!users.length) { res.json({ sent: 0 }); return; }
+    await NotificationModel.insertMany(users.map((user: any) => ({ userId: user._id, kind: "system", title, message, gifUrl: gifUrl || "", rewards: [] })), { ordered: false });
+    res.status(201).json({ sent: users.length });
+  } catch (e) { next(e); }
+});
+
 router.get("/", async (req: AuthedRequest, res, next) => {
   try {
     await processSeasonStartNotifications();
@@ -57,7 +72,10 @@ router.post("/:id/claim", async (req: AuthedRequest, res, next) => {
         await InventoryModel.findOneAndUpdate({ userId: user._id, cardId: reward.cardId }, { $inc: { quantity: reward.quantity }, $setOnInsert: { userId: user._id, cardId: reward.cardId } }, { upsert: true, new: true });
       }
     }
-    user.coins += gold; user.exp += exp; user.level = computeLevelFromExp(user.exp).level; await user.save();
+    user.coins += gold;
+    const progressionConfig = await getProgressionConfig();
+    await grantExpWithLevelRewards({ user, expGain: exp, config: progressionConfig, referenceId: `inbox:${notification._id}` });
+    await user.save();
     if (gold) await EconomyTransactionModel.create({ userId: user._id, type: "season_reward", amount: gold, balanceAfter: user.coins, description: `Inbox gift: ${notification.title}`, referenceId: `inbox:${notification._id}` });
     res.json({ claimed: true, user: sanitizeUser(user), notification: present(notification) });
   } catch (e) { next(e); }

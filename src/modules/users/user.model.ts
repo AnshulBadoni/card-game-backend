@@ -8,7 +8,12 @@ export interface IUser extends Document {
   coins: number;
   exp: number;
   level: number;
+  energy: number;
+  energyUpdatedAt: Date;
+  levelRewardClaimedUpTo: number;
   gems: number;
+  shards: number;
+  packPityCounter: number;
   stats: {
     wins: number;
     losses: number;
@@ -20,6 +25,10 @@ export interface IUser extends Document {
   starterCardsGranted: boolean;
   relationshipSlots: { slot: number; cardId?: mongoose.Types.ObjectId | null; role: string }[];
   completedStoryIds: mongoose.Types.ObjectId[];
+  dailyStreak: number;
+  lastDailyClaimDate: string;
+  streakFreezeUsedDate: string;
+  wishlistCardIds: mongoose.Types.ObjectId[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -33,7 +42,12 @@ const userSchema = new Schema<IUser>(
     coins: { type: Number, required: true, default: 100, min: 0 },
     exp: { type: Number, required: true, default: 100, min: 0 },
     level: { type: Number, required: true, default: 1, min: 1 },
+    energy: { type: Number, required: true, default: 100, min: 0 },
+    energyUpdatedAt: { type: Date, default: Date.now },
+    levelRewardClaimedUpTo: { type: Number, required: true, default: 1, min: 1 },
     gems: { type: Number, required: true, default: 10, min: 0 },
+    shards: { type: Number, required: true, default: 0, min: 0 },
+    packPityCounter: { type: Number, required: true, default: 0, min: 0 },
     stats: {
       wins: { type: Number, default: 0 },
       losses: { type: Number, default: 0 },
@@ -52,6 +66,10 @@ const userSchema = new Schema<IUser>(
       default: [],
     },
     completedStoryIds: [{ type: Schema.Types.ObjectId, ref: "Story" }],
+    dailyStreak: { type: Number, default: 0, min: 0 },
+    lastDailyClaimDate: { type: String, default: "" },
+    streakFreezeUsedDate: { type: String, default: "" },
+    wishlistCardIds: [{ type: Schema.Types.ObjectId, ref: "Card" }],
   },
   { timestamps: true }
 );
@@ -73,7 +91,11 @@ export function sanitizeUser(user: IUser) {
     exp: user.exp,
     level,
     xpPct,
+    energy: user.energy ?? 100,
+    maxEnergy: 100,
     gems: user.gems,
+    shards: user.shards ?? 0,
+    packPityCounter: user.packPityCounter ?? 0,
     stats: user.stats,
     selectedFetish: user.selectedFetish || "",
     avatarId: user.avatarId?.toString() ?? null,
@@ -84,6 +106,10 @@ export function sanitizeUser(user: IUser) {
       role: item.role,
     })),
     completedStoryIds: user.completedStoryIds.map((id) => id.toString()),
+    dailyStreak: user.dailyStreak ?? 0,
+    lastDailyClaimDate: user.lastDailyClaimDate ?? "",
+    streakFreezeUsedDate: user.streakFreezeUsedDate ?? "",
+    wishlistCardIds: (user.wishlistCardIds ?? []).map((id) => id.toString()),
   };
 }
 

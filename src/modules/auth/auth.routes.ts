@@ -9,6 +9,10 @@ import { CardModel } from "../cards/card.model.js";
 import { EconomyTransactionModel } from "../economy/transaction.model.js";
 import { InventoryModel } from "../inventory/inventory.model.js";
 import { sanitizeUser, UserModel } from "../users/user.model.js";
+import {
+  buildProgressionSummary,
+  syncUserEnergyAndProgression,
+} from "../progression/progression.service.js";
 import { AvatarModel, AvatarOwnershipModel } from "../users/avatar.model.js";
 
 const router = Router();
@@ -180,10 +184,14 @@ router.post("/login", validateBody(loginSchema), async (req, res, next) => {
 
 router.get("/me", requireAuth, async (req: AuthedRequest, res, next) => {
   try {
-    const user = await UserModel.findById(req.auth!.userId);
-    if (!user) throw new AppError("User not found", 404);
-    await ensureStarterCardsForUser(user);
-    res.json({ user: sanitizeUser(user) });
+    const existing = await UserModel.findById(req.auth!.userId);
+    if (!existing) throw new AppError("User not found", 404);
+    await ensureStarterCardsForUser(existing);
+    const { user, config, nextRegenInSeconds } = await syncUserEnergyAndProgression(
+      req.auth!.userId
+    );
+    const summary = buildProgressionSummary(user, config, nextRegenInSeconds);
+    res.json(summary);
   } catch (err) {
     next(err);
   }

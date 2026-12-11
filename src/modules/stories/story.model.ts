@@ -7,10 +7,12 @@ export interface IStoryChoice {
 
 export interface IStoryNode {
   id: string;
+  type?: "dialogue" | "battle" | "end";
   speaker: string;
   mood: string;
   text: string;
   sceneImageUrl?: string;
+  autoNextNodeId?: string;
   choices: IStoryChoice[];
 }
 
@@ -53,10 +55,12 @@ const storySchema = new Schema<IStory>(
     nodes: [
       {
         id: { type: String, required: true },
+        type: { type: String, enum: ["dialogue", "battle", "end"], default: "dialogue" },
         speaker: { type: String, required: true },
         mood: { type: String, default: "confident" },
         text: { type: String, required: true },
         sceneImageUrl: { type: String, default: "" },
+        autoNextNodeId: { type: String, default: "" },
         choices: [
           {
             label: { type: String, required: true },

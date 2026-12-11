@@ -141,3 +141,100 @@ export async function deleteMediaFromBackblazeByUrl(rawUrl: string): Promise<boo
     return false;
   }
 }
+
+export interface BackblazeFileEntry {
+  fileId: string;
+  fileName: string;
+  contentType: string;
+  contentLength: number;
+  uploadTimestamp: number;
+  mediaKind: "image" | "video" | "audio" | "other";
+  url: string;
+}
+
+function inferMediaKind(contentType: string, fileName: string): "image" | "video" | "audio" | "other" {
+  const mime = inferMime(contentType, fileName);
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("video/")) return "video";
+  if (mime.startsWith("audio/")) return "audio";
+  return "other";
+}
+
+export async function listBackblazeMedia(prefix = "adult-card-club/"): Promise<BackblazeFileEntry[]> {
+  const auth = await authorizeBackblazeDownload();
+  const bucketId = required(env.b2BucketId, "B2_BUCKET_ID");
+  const bucketName = required(env.b2BucketName, "B2_BUCKET_NAME");
+
+  const results: BackblazeFileEntry[] = [];
+  let startFileName: string | undefined;
+
+  for (let page = 0; page < 5; page += 1) {
+    const resp = await fetch(`${auth.apiUrl}/b2api/v2/b2_list_file_names`, {
+      method: "POST",
+      headers: {
+        Authorization: auth.authorizationToken,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        bucketId,
+        maxFileCount: 1000,
+        prefix,
+        ...(startFileName ? { startFileName } : {}),
+      }),
+    });
+
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => "");
+      throw new AppError(`Backblaze list failed (${resp.status})${detail ? `: ${detail}` : ""}`, 502);
+    }
+
+    const data = (await resp.json()) as {
+      files?: Array<{
+        fileId?: string;
+        fileName?: string;
+        contentType?: string;
+        contentLength?: number;
+        uploadTimestamp?: number;
+        action?: string;
+      }>;
+      nextFileName?: string | null;
+    };
+
+    for (const file of data.files ?? []) {
+      if (!file.fileId || !file.fileName || file.action === "hide") continue;
+      const encodedPath = file.fileName.split("/").map(encodeURIComponent).join("/");
+      const url = `${auth.downloadUrl}/file/${encodeURIComponent(bucketName)}/${encodedPath}`;
+      results.push({
+        fileId: file.fileId,
+        fileName: file.fileName,
+        contentType: file.contentType || "application/octet-stream",
+        contentLength: Number(file.contentLength ?? 0),
+        uploadTimestamp: Number(file.uploadTimestamp ?? 0),
+        mediaKind: inferMediaKind(file.contentType || "", file.fileName),
+        url,
+      });
+    }
+
+    if (!data.nextFileName) break;
+    startFileName = data.nextFileName;
+  }
+
+  return results.sort((a, b) => b.uploadTimestamp - a.uploadTimestamp);
+}
+
+export async function deleteBackblazeFileVersion(fileName: string, fileId: string): Promise<boolean> {
+  const auth = await authorizeBackblazeDownload();
+  const resp = await fetch(`${auth.apiUrl}/b2api/v2/b2_delete_file_version`, {
+    method: "POST",
+    headers: {
+      Authorization: auth.authorizationToken,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ fileName, fileId }),
+  });
+  if (!resp.ok) {
+    const detail = await resp.text().catch(() => "");
+    throw new AppError(`Backblaze delete failed (${resp.status})${detail ? `: ${detail}` : ""}`, 502);
+  }
+  return true;
+}
