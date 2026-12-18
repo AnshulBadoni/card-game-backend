@@ -1,5 +1,25 @@
 import type { CardType, RegularCardType } from "./typeClassifier.js";
 
+export type RoundModifier = "normal" | "reverse" | "double_damage";
+
+export function rollNextRoundModifier(nextRound: number): RoundModifier {
+  if (nextRound <= 1) return "normal";
+  const r = Math.random();
+  if (r < 0.25) return "reverse";
+  if (r < 0.4) return "double_damage";
+  return "normal";
+}
+
+export function getWinStreakMultiplier(streak: number): {
+  coinMultiplier: number;
+  bonusShards: number;
+} {
+  if (streak >= 7) return { coinMultiplier: 2, bonusShards: 3 };
+  if (streak >= 5) return { coinMultiplier: 1.5, bonusShards: 2 };
+  if (streak >= 3) return { coinMultiplier: 1.25, bonusShards: 1 };
+  return { coinMultiplier: 1, bonusShards: 0 };
+}
+
 /**
  * Regular 3-way type counter cycle:
  * - MILF (Defensive) counters SLUT (Offensive)

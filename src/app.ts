@@ -5,6 +5,7 @@ import { errorHandler } from "./middleware/errorHandler.js";
 import { adminRouter } from "./modules/admin/admin.routes.js";
 import { authRouter } from "./modules/auth/auth.routes.js";
 import { battlesRouter } from "./modules/battles/battles.routes.js";
+import { pvpRouter } from "./modules/pvp/pvp.routes.js";
 import { botsRouter } from "./modules/bots/bots.routes.js";
 import { cardsRouter } from "./modules/cards/cards.routes.js";
 import { dailyContractsRouter } from "./modules/daily-contracts/dailyContracts.routes.js";
@@ -90,6 +91,7 @@ export function createApp() {
   app.use("/api/marketplace", marketplaceRouter);
   app.use("/api/bots", botsRouter);
   app.use("/api/battles", battlesRouter);
+  app.use("/api/pvp", pvpRouter);
   app.use("/api/stories", storiesRouter);
   app.use("/api/street-siege", streetSiegeRouter);
   app.use("/api/gang", gangRouter);

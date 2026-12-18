@@ -26,6 +26,8 @@ export interface IUser extends Document {
   relationshipSlots: { slot: number; cardId?: mongoose.Types.ObjectId | null; role: string }[];
   completedStoryIds: mongoose.Types.ObjectId[];
   dailyStreak: number;
+  bestWinStreak: number;
+  winStreak: number;
   lastDailyClaimDate: string;
   streakFreezeUsedDate: string;
   wishlistCardIds: mongoose.Types.ObjectId[];
@@ -67,6 +69,8 @@ const userSchema = new Schema<IUser>(
     },
     completedStoryIds: [{ type: Schema.Types.ObjectId, ref: "Story" }],
     dailyStreak: { type: Number, default: 0, min: 0 },
+    winStreak: { type: Number, default: 0, min: 0 },
+    bestWinStreak: { type: Number, default: 0, min: 0 },
     lastDailyClaimDate: { type: String, default: "" },
     streakFreezeUsedDate: { type: String, default: "" },
     wishlistCardIds: [{ type: Schema.Types.ObjectId, ref: "Card" }],
@@ -107,6 +111,8 @@ export function sanitizeUser(user: IUser) {
     })),
     completedStoryIds: user.completedStoryIds.map((id) => id.toString()),
     dailyStreak: user.dailyStreak ?? 0,
+    winStreak: user.winStreak ?? 0,
+    bestWinStreak: user.bestWinStreak ?? 0,
     lastDailyClaimDate: user.lastDailyClaimDate ?? "",
     streakFreezeUsedDate: user.streakFreezeUsedDate ?? "",
     wishlistCardIds: (user.wishlistCardIds ?? []).map((id) => id.toString()),

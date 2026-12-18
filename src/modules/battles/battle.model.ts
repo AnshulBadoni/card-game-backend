@@ -1,5 +1,6 @@
 import mongoose, { Document, Schema } from "mongoose";
 import { BattleAttribute } from "../bots/bot.model.js";
+import type { RoundModifier } from "../../utils/typeBattleMechanics.js";
 
 export type BattleMode =
   | "quick_duel"
@@ -26,6 +27,8 @@ export interface IBattleRound {
   aiAbilityUsed?: string | null;
   typeAdvantage?: "player" | "ai" | "none";
   debuffAppliedTo?: "player" | "ai" | null;
+  modifier?: RoundModifier;
+  doubleDown?: boolean;
 }
 
 export interface IBattle extends Document {
@@ -49,6 +52,7 @@ export interface IBattle extends Document {
   aiAbilityCooldowns: Record<string, number>;
   playerDebuffUntilRound: number;
   aiDebuffUntilRound: number;
+  playerDoubleDownUsed: boolean;
   usedAttributes: BattleAttribute[];
   turnOwner: "player" | "ai";
   pendingAiMove?: {
@@ -58,6 +62,7 @@ export interface IBattle extends Document {
     aiValue: number;
   } | null;
   currentRound: number;
+  currentRoundModifier: RoundModifier;
   maxRounds: number;
   playerScore: number;
   aiScore: number;
@@ -95,10 +100,16 @@ const battleSchema = new Schema<IBattle>(
     aiAbilityCooldowns: { type: Schema.Types.Mixed, default: {} },
     playerDebuffUntilRound: { type: Number, default: 0 },
     aiDebuffUntilRound: { type: Number, default: 0 },
+    playerDoubleDownUsed: { type: Boolean, default: false },
     usedAttributes: { type: [String], default: [] },
     turnOwner: { type: String, enum: ["player", "ai"], default: "player" },
     pendingAiMove: { type: Schema.Types.Mixed, default: null },
     currentRound: { type: Number, default: 1 },
+    currentRoundModifier: {
+      type: String,
+      enum: ["normal", "reverse", "double_damage"],
+      default: "normal",
+    },
     maxRounds: { type: Number, default: 12 },
     playerScore: { type: Number, default: 0 },
     aiScore: { type: Number, default: 0 },
@@ -124,6 +135,8 @@ const battleSchema = new Schema<IBattle>(
         aiAbilityUsed: String,
         typeAdvantage: String,
         debuffAppliedTo: String,
+        modifier: { type: String, enum: ["normal", "reverse", "double_damage"] },
+        doubleDown: Boolean,
       },
     ],
     narrativeLog: [String],

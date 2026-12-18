@@ -6,9 +6,12 @@ import { AppError } from "../../utils/errors.js";
 import { withOptionalTransaction } from "../../utils/transaction.js";
 import {
   applyTypeDamageReduction,
+  getWinStreakMultiplier,
   resolveTypeClash,
+  rollNextRoundModifier,
   TYPE_ABILITY_CONFIG,
 } from "../../utils/typeBattleMechanics.js";
+import type { RoundModifier } from "../../utils/typeBattleMechanics.js";
 import type { CardType } from "../../utils/typeClassifier.js";
 import { BattleAttribute, BotModel, formatBot, IBot } from "../bots/bot.model.js";
 import {
@@ -67,6 +70,7 @@ const playRoundSchema = z.object({
   playerCardId: z.string().min(1),
   attribute: z.enum(["face", "ass", "kink", "breasts", "nasty", "pop"]),
   useAbility: z.boolean().optional().default(false),
+  doubleDown: z.boolean().optional().default(false),
 });
 
 const ATTRS: BattleAttribute[] = [
@@ -383,6 +387,7 @@ router.post(
           mode: battle.mode,
           status: battle.status,
           currentRound: battle.currentRound,
+          currentRoundModifier: battle.currentRoundModifier ?? "normal",
           maxRounds: battle.maxRounds,
           turnOwner: battle.turnOwner,
           pendingAiMove: battle.pendingAiMove,
@@ -420,12 +425,16 @@ router.post(
         playerCardId,
         attribute: requestedAttribute,
         useAbility = false,
+        doubleDown = false,
       } = req.body as z.infer<typeof playRoundSchema>;
 
       const battle = await BattleModel.findOne({ _id: battleId, userId });
       if (!battle) throw new AppError("Battle not found", 404);
       if (battle.status !== "active") {
         throw new AppError("Battle is already completed", 400);
+      }
+      if (doubleDown && battle.playerDoubleDownUsed) {
+        throw new AppError("Double Down can only be used once per match", 400);
       }
 
       const userDoc = await UserModel.findById(userId);
@@ -570,9 +579,16 @@ router.post(
           battle.currentRound + TYPE_ABILITY_CONFIG.abilityCooldownRounds;
       }
 
-      // Tie-breaker: higher overall rating wins!
+      const activeModifier: RoundModifier = battle.currentRoundModifier ?? "normal";
+
+      // Tie-breaker: higher overall rating wins (or lower in reverse round!)
       let roundWinner: "player" | "ai" | "draw" = clash.winner;
-      if (roundWinner === "draw") {
+      if (activeModifier === "reverse") {
+        if (roundWinner === "player") roundWinner = "ai";
+        else if (roundWinner === "ai") roundWinner = "player";
+        else if (playerCard.overall < aiCard.overall) roundWinner = "player";
+        else if (aiCard.overall < playerCard.overall) roundWinner = "ai";
+      } else if (roundWinner === "draw") {
         if (playerCard.overall > aiCard.overall) {
           roundWinner = "player";
         } else if (aiCard.overall > playerCard.overall) {
@@ -582,12 +598,15 @@ router.post(
 
       const diff = Math.abs(finalPlayerVal - finalAiVal);
       const rawDamage = roundWinner === "draw" ? 0 : computeStrikeDamage(diff);
-      const damage =
+      const baseDamage =
         roundWinner === "player"
           ? applyTypeDamageReduction(rawDamage, aiType)
           : roundWinner === "ai"
           ? applyTypeDamageReduction(rawDamage, playerType)
           : 0;
+      const damage =
+        (activeModifier === "double_damage" ? baseDamage * 2 : baseDamage) *
+        (doubleDown ? 2 : 1);
 
       const nextPlayerDebuffUntilRound = clash.applyDebuffToPlayer
         ? battle.currentRound + TYPE_ABILITY_CONFIG.typeAdvantageDebuffRounds
@@ -685,7 +704,10 @@ router.post(
           rewardExp = 0;
           rewardShards = matchWinner === "player" ? 5 : 3;
         } else if (matchWinner === "player") {
-          rewardCoins = bot.rewardCoins;
+          const ddUsed = Boolean(battle.playerDoubleDownUsed || doubleDown);
+          rewardCoins = ddUsed
+            ? Math.round(bot.rewardCoins * 1.5)
+            : bot.rewardCoins;
           rewardExp = bot.rewardExp;
           rewardShards = 5;
         } else if (matchWinner === "draw") {
@@ -729,6 +751,9 @@ router.post(
 
       // Compute next alternating turn owner & AI pre-selection if AI's turn
       const nextRound = isComplete ? battle.currentRound : battle.currentRound + 1;
+      const nextRoundModifier: RoundModifier = isComplete
+        ? "normal"
+        : rollNextRoundModifier(nextRound);
       const nextTurnOwner: "player" | "ai" =
         !isComplete && nextRound % 2 === 0 ? "ai" : "player";
       let nextPendingAiMove: {
@@ -791,6 +816,8 @@ router.post(
           : clash.applyDebuffToPlayer
           ? ("player" as const)
           : null,
+        modifier: activeModifier,
+        doubleDown,
       };
 
       const { updatedBattle, updatedUser, battleAwarded } =
@@ -813,12 +840,14 @@ router.post(
                 aiAbilityCooldowns,
                 playerDebuffUntilRound: nextPlayerDebuffUntilRound,
                 aiDebuffUntilRound: nextAiDebuffUntilRound,
+                playerDoubleDownUsed: Boolean(battle.playerDoubleDownUsed || doubleDown),
                 usedAttributes: nextUsedAttrs,
                 turnOwner: nextTurnOwner,
                 pendingAiMove: nextPendingAiMove,
                 playerScore: newPlayerScore,
                 aiScore: newAiScore,
                 currentRound: nextRound,
+                currentRoundModifier: nextRoundModifier,
                 status: isComplete ? "completed" : "active",
                 winner: matchWinner,
               },
@@ -853,15 +882,36 @@ router.post(
             if (rewardedBattle) {
               awardedNow = true;
               const progCfg = await getProgressionConfig(session);
+              const prevStreak = u.winStreak ?? 0;
+              const nextWinStreak =
+                matchWinner === "player"
+                  ? prevStreak + 1
+                  : matchWinner === "ai"
+                  ? 0
+                  : prevStreak;
+              const nextBestStreak = Math.max(u.bestWinStreak ?? 0, nextWinStreak);
+              const streakBonus =
+                matchWinner === "player"
+                  ? getWinStreakMultiplier(nextWinStreak)
+                  : { coinMultiplier: 1, bonusShards: 0 };
+              const finalRewardCoins = Math.round(rewardCoins * streakBonus.coinMultiplier);
+              const finalRewardShards = rewardShards + streakBonus.bonusShards;
+              rewardCoins = finalRewardCoins;
+              rewardShards = finalRewardShards;
+
               const updatedUserDoc = (await UserModel.findByIdAndUpdate(
                 userId,
                 {
                   $inc: {
-                    coins: rewardCoins,
-                    shards: rewardShards,
+                    coins: finalRewardCoins,
+                    shards: finalRewardShards,
                     "stats.battlesPlayed": 1,
                     "stats.wins": matchWinner === "player" ? 1 : 0,
                     "stats.losses": matchWinner === "ai" ? 1 : 0,
+                  },
+                  $set: {
+                    winStreak: nextWinStreak,
+                    bestWinStreak: nextBestStreak,
                   },
                 },
                 { new: true, session: session ?? undefined }
@@ -1171,6 +1221,7 @@ router.post(
           mode: updatedBattle.mode,
           status: updatedBattle.status,
           currentRound: updatedBattle.currentRound,
+          currentRoundModifier: updatedBattle.currentRoundModifier ?? "normal",
           maxRounds: updatedBattle.maxRounds,
           playerScore: updatedBattle.playerScore,
           aiScore: updatedBattle.aiScore,
@@ -1180,6 +1231,7 @@ router.post(
           playerAbilityCooldowns,
           playerDebuffUntilRound: nextPlayerDebuffUntilRound,
           aiDebuffUntilRound: nextAiDebuffUntilRound,
+          playerDoubleDownUsed: Boolean(updatedBattle.playerDoubleDownUsed),
           usedAttributes: nextUsedAttrs,
           turnOwner: nextTurnOwner,
           pendingAiMove: nextPendingAiMove,

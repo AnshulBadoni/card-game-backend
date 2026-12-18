@@ -163,6 +163,9 @@ router.post("/packs/:id/open", requireAuth, async (req: AuthedRequest, res, next
       }
 
       const nextPity = hasHighRarity ? 0 : (currentUser.packPityCounter ?? 0) + 1;
+      // 25% chance for a small bonus shard drop (1-3 shards) on any pack open
+      const bonusShards = Math.random() < 0.25 ? 1 + Math.floor(Math.random() * 3) : 0;
+      totalShardsGained += bonusShards;
       const updatedUser = await UserModel.findByIdAndUpdate(
         userId,
         {
