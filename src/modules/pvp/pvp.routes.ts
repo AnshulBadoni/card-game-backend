@@ -15,7 +15,13 @@ import {
 import type { RoundModifier } from "../../utils/typeBattleMechanics.js";
 import type { CardType } from "../../utils/typeClassifier.js";
 import { BattleAttribute } from "../bots/bot.model.js";
-import { CardModel, computeCardHp, formatCard, ICard } from "../cards/card.model.js";
+import {
+  CardModel,
+  computeCardHp,
+  formatCard,
+  getCardUpgradeBonuses,
+  ICard,
+} from "../cards/card.model.js";
 import { EconomyTransactionModel } from "../economy/transaction.model.js";
 import { InventoryModel } from "../inventory/inventory.model.js";
 import {
@@ -807,8 +813,8 @@ router.post(
       ]);
       if (!p1Card || !p2Card) throw new AppError("Card not found", 404);
 
-      const p1StarBonus = ((p1Inv?.stars ?? 1) - 1) * 2;
-      const p2StarBonus = ((p2Inv?.stars ?? 1) - 1) * 2;
+      const p1StarBonus = getCardUpgradeBonuses(p1Inv?.stars ?? 1, p1Inv?.cardLevel ?? 1).statBonus;
+      const p2StarBonus = getCardUpgradeBonuses(p2Inv?.stars ?? 1, p2Inv?.cardLevel ?? 1).statBonus;
       const p1Base = p1Card.attributes[effectiveAttribute] + p1StarBonus;
       const p2Base = p2Card.attributes[effectiveAttribute] + p2StarBonus;
 

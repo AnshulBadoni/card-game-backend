@@ -4,7 +4,7 @@ import { AuthedRequest, requireAuth } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { AppError } from "../../utils/errors.js";
 import { withOptionalTransaction } from "../../utils/transaction.js";
-import { formatCard, ICard } from "../cards/card.model.js";
+import { applyCardUpgradeBonuses, formatCard, ICard } from "../cards/card.model.js";
 import { sanitizeUser, UserModel } from "../users/user.model.js";
 import {
   computeLevelWithConfig,
@@ -45,10 +45,11 @@ router.get("/", requireAuth, async (req: AuthedRequest, res, next) => {
       .filter((item) => item.cardId && item.cardId.active)
       .map((item) => {
         const cardLevel = item.cardLevel ?? 1;
+        const stars = item.stars ?? 1;
         return {
           card: {
-            ...formatCard(item.cardId!),
-            stars: item.stars ?? 1,
+            ...applyCardUpgradeBonuses(formatCard(item.cardId!), stars, cardLevel),
+            stars,
             cardLevel,
             maxCardLevel,
             nextUpgradeCost:

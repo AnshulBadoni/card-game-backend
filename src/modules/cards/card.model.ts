@@ -116,6 +116,51 @@ export function computeCardHp(overall: number): number {
   return 2;
 }
 
+export function getCardUpgradeBonuses(stars = 1, cardLevel = 1) {
+  const s = Math.max(1, stars);
+  const lv = Math.max(1, cardLevel);
+  return {
+    statBonus: (s - 1) * 2 + (lv - 1) * 2,
+    hpBonus: (s - 1) + (lv - 1),
+  };
+}
+
+export function applyCardUpgradeBonuses<
+  T extends {
+    overall: number;
+    hp: number;
+    hearts: number;
+    maxHearts: number;
+    attributes: {
+      face: number;
+      ass: number;
+      kink: number;
+      breasts: number;
+      nasty: number;
+      pop: number;
+    };
+  }
+>(formatted: T, stars = 1, cardLevel = 1): T {
+  const { statBonus, hpBonus } = getCardUpgradeBonuses(stars, cardLevel);
+  if (statBonus === 0 && hpBonus === 0) return formatted;
+  const bump = (v: number) => Math.min(99, v + statBonus);
+  return {
+    ...formatted,
+    overall: Math.min(99, formatted.overall + statBonus),
+    hp: formatted.hp + hpBonus,
+    hearts: formatted.hearts + hpBonus,
+    maxHearts: formatted.maxHearts + hpBonus,
+    attributes: {
+      face: bump(formatted.attributes.face),
+      ass: bump(formatted.attributes.ass),
+      kink: bump(formatted.attributes.kink),
+      breasts: bump(formatted.attributes.breasts),
+      nasty: bump(formatted.attributes.nasty),
+      pop: bump(formatted.attributes.pop),
+    },
+  };
+}
+
 export function formatCard(card: ICard) {
   return {
     id: card._id.toString(),

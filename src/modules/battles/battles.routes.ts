@@ -17,6 +17,7 @@ import { BattleAttribute, BotModel, formatBot, IBot } from "../bots/bot.model.js
 import {
   CardModel,
   computeCardHp,
+  getCardUpgradeBonuses,
   formatCard,
   ICard,
 } from "../cards/card.model.js";
@@ -265,9 +266,19 @@ router.post(
         aiDeck = await CardModel.find({ active: true }).limit(5);
       }
 
+      const playerInvDocs = await InventoryModel.find({
+        userId,
+        cardId: { $in: playerDeck.map((c) => c._id) },
+        quantity: { $gt: 0 },
+      }).lean();
+      const playerInvMap = new Map(
+        playerInvDocs.map((d) => [d.cardId.toString(), d])
+      );
       const playerCardHp: Record<string, number> = {};
       for (const c of playerDeck) {
-        playerCardHp[c._id.toString()] = computeCardHp(c.overall);
+        const inv = playerInvMap.get(c._id.toString());
+        const { hpBonus } = getCardUpgradeBonuses(inv?.stars ?? 1, inv?.cardLevel ?? 1);
+        playerCardHp[c._id.toString()] = computeCardHp(c.overall) + hpBonus;
       }
       const aiCardHp: Record<string, number> = {};
       for (const c of aiDeck) {
@@ -519,7 +530,10 @@ router.post(
         cardId: playerCard._id,
         quantity: { $gt: 0 },
       });
-      const starBonus = ((playerInvItem?.stars ?? 1) - 1) * 2;
+      const { statBonus: starBonus } = getCardUpgradeBonuses(
+        playerInvItem?.stars ?? 1,
+        playerInvItem?.cardLevel ?? 1
+      );
       const playerVal = playerCard.attributes[effectiveAttribute] + starBonus;
       let aiCard: ICard;
       if (battle.turnOwner === "ai" && battle.pendingAiMove) {
