@@ -51,6 +51,59 @@ export interface ICharacterSceneConfig {
 
 export interface ILevelMilestoneReward { level: number; type: "gold" | "card" | "avatar"; quantity: number; cardId?: string; avatarId?: string; enabled: boolean; }
 
+export interface IDeckModeRule {
+  minCards: number;
+  maxCards: number;
+}
+
+export interface IDeckRulesConfig {
+  maxDecksPerPlayer: number;
+  modes: {
+    general: IDeckModeRule;
+    quick_duel: IDeckModeRule;
+    best_of_five: IDeckModeRule;
+    team: IDeckModeRule;
+    survival: IDeckModeRule;
+  };
+}
+
+export interface ISynergyRulesConfig {
+  enabled: boolean;
+  seriesTwoBonus: number;
+  seriesThreeBonus: number;
+  typeSpecialistBonus: number;
+  balancedSquadBonus: number;
+  balancedSquadHpBonus: number;
+  specialistStatThreshold: number;
+  specialistStatBonus: number;
+  maxTotalStatBonus: number;
+}
+
+export interface IUpgradeBalanceConfig {
+  statBonusPerStar: number;
+  statBonusPerLevel: number;
+  hpBonusPerStep: number;
+  maxAttributeCap: number;
+  maxCardLevelCap: number;
+}
+
+export interface IRankedDivision {
+  id: string;
+  name: string;
+  minRating: number;
+  color: string;
+  seasonRewardCoins: number;
+  seasonRewardShards: number;
+}
+
+export interface IRankedConfig {
+  baseRating: number;
+  kFactor: number;
+  ratingFloor: number;
+  maxLevelDiffForMatchmaking: number;
+  divisions: IRankedDivision[];
+}
+
 export interface IProgressionConfig extends Document {
   configKey: string;
   expPerLevel: number;
@@ -106,6 +159,10 @@ export interface IProgressionConfig extends Document {
     costOverrides: Map<string, number>;
   };
   scenes: ICharacterSceneConfig[];
+  deckRules?: IDeckRulesConfig;
+  synergyRules?: ISynergyRulesConfig;
+  upgradeBalance?: IUpgradeBalanceConfig;
+  rankedConfig?: IRankedConfig;
   updatedAt: Date;
 }
 
@@ -234,6 +291,60 @@ const progressionConfigSchema = new Schema<IProgressionConfig>(
         },
       ],
       default: [],
+    },
+    deckRules: {
+      maxDecksPerPlayer: { type: Number, default: 8, min: 1, max: 30 },
+      modes: {
+        general: { minCards: { type: Number, default: 3 }, maxCards: { type: Number, default: 8 } },
+        quick_duel: { minCards: { type: Number, default: 3 }, maxCards: { type: Number, default: 5 } },
+        best_of_five: { minCards: { type: Number, default: 5 }, maxCards: { type: Number, default: 5 } },
+        team: { minCards: { type: Number, default: 3 }, maxCards: { type: Number, default: 3 } },
+        survival: { minCards: { type: Number, default: 5 }, maxCards: { type: Number, default: 8 } },
+      },
+    },
+    synergyRules: {
+      enabled: { type: Boolean, default: true },
+      seriesTwoBonus: { type: Number, default: 2, min: 0, max: 10 },
+      seriesThreeBonus: { type: Number, default: 4, min: 0, max: 12 },
+      typeSpecialistBonus: { type: Number, default: 3, min: 0, max: 10 },
+      balancedSquadBonus: { type: Number, default: 1, min: 0, max: 6 },
+      balancedSquadHpBonus: { type: Number, default: 1, min: 0, max: 5 },
+      specialistStatThreshold: { type: Number, default: 85, min: 50, max: 99 },
+      specialistStatBonus: { type: Number, default: 1, min: 0, max: 6 },
+      maxTotalStatBonus: { type: Number, default: 6, min: 1, max: 15 },
+    },
+    upgradeBalance: {
+      statBonusPerStar: { type: Number, default: 2, min: 0, max: 10 },
+      statBonusPerLevel: { type: Number, default: 2, min: 0, max: 10 },
+      hpBonusPerStep: { type: Number, default: 1, min: 0, max: 5 },
+      maxAttributeCap: { type: Number, default: 99, min: 50, max: 100 },
+      maxCardLevelCap: { type: Number, default: 10, min: 1, max: 20 },
+    },
+    rankedConfig: {
+      baseRating: { type: Number, default: 1000, min: 100 },
+      kFactor: { type: Number, default: 32, min: 8, max: 64 },
+      ratingFloor: { type: Number, default: 600, min: 0 },
+      maxLevelDiffForMatchmaking: { type: Number, default: 10, min: 1 },
+      divisions: {
+        type: [
+          {
+            id: { type: String, required: true },
+            name: { type: String, required: true },
+            minRating: { type: Number, required: true, min: 0 },
+            color: { type: String, default: "#94a3b8" },
+            seasonRewardCoins: { type: Number, default: 0, min: 0 },
+            seasonRewardShards: { type: Number, default: 0, min: 0 },
+          },
+        ],
+        default: [
+          { id: "bronze", name: "Bronze", minRating: 0, color: "#cd7f32", seasonRewardCoins: 250, seasonRewardShards: 10 },
+          { id: "silver", name: "Silver", minRating: 1050, color: "#94a3b8", seasonRewardCoins: 500, seasonRewardShards: 25 },
+          { id: "gold", name: "Gold", minRating: 1200, color: "#f59e0b", seasonRewardCoins: 900, seasonRewardShards: 50 },
+          { id: "platinum", name: "Platinum", minRating: 1400, color: "#38bdf8", seasonRewardCoins: 1500, seasonRewardShards: 90 },
+          { id: "diamond", name: "Diamond", minRating: 1650, color: "#818cf8", seasonRewardCoins: 2500, seasonRewardShards: 150 },
+          { id: "master", name: "Master", minRating: 1900, color: "#f43f5e", seasonRewardCoins: 4000, seasonRewardShards: 250 },
+        ],
+      },
     },
   },
   { timestamps: true }

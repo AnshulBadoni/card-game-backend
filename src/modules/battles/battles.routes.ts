@@ -11,6 +11,11 @@ import {
   rollNextRoundModifier,
   TYPE_ABILITY_CONFIG,
 } from "../../utils/typeBattleMechanics.js";
+import {
+  evaluateDeckSynergies,
+  getCardAttributeSynergyBonus,
+} from "../../utils/synergyEngine.js";
+import { resolveStakeTier } from "../../utils/battleStakes.js";
 import type { RoundModifier } from "../../utils/typeBattleMechanics.js";
 import type { CardType } from "../../utils/typeClassifier.js";
 import { BattleAttribute, BotModel, formatBot, IBot } from "../bots/bot.model.js";
@@ -64,6 +69,7 @@ const startBattleSchema = z.object({
   seasonId: z.string().optional(),
   seasonEncounterId: z.string().optional(),
   offlinePractice: z.boolean().optional().default(false),
+  stakeCoins: z.coerce.number().int().min(0).optional().default(0),
   idempotencyKey: z.string().max(80).optional(),
 }).refine((v) => Boolean(v.seasonId) === Boolean(v.seasonEncounterId), { message: "Season and encounter must be supplied together" });
 
@@ -179,7 +185,7 @@ router.post(
   validateBody(startBattleSchema),
   async (req: AuthedRequest, res, next) => {
     try {
-      const { mode, botId, playerCardIds, storyId, seasonId, seasonEncounterId, offlinePractice, idempotencyKey } = req.body as z.infer<
+      const { mode, botId, playerCardIds, storyId, seasonId, seasonEncounterId, offlinePractice, stakeCoins = 0, idempotencyKey } = req.body as z.infer<
         typeof startBattleSchema
       >;
       const userId = req.auth!.userId;
@@ -288,6 +294,50 @@ router.post(
       const user = await UserModel.findById(userId);
       if (!user) throw new AppError("User not found", 404);
       const progCfg = await getProgressionConfig();
+
+      const playerSynergyResult = evaluateDeckSynergies(
+        playerDeck.map((c) => {
+          const inv = playerInvMap.get(c._id.toString());
+          const { statBonus } = getCardUpgradeBonuses(inv?.stars ?? 1, inv?.cardLevel ?? 1);
+          return {
+            id: c._id.toString(),
+            name: c.name,
+            series: c.series,
+            rarity: c.rarity,
+            cardType: c.cardType,
+            overall: Math.min(99, c.overall + statBonus),
+            attributes: {
+              face: Math.min(99, c.attributes.face + statBonus),
+              ass: Math.min(99, c.attributes.ass + statBonus),
+              kink: Math.min(99, c.attributes.kink + statBonus),
+              breasts: Math.min(99, c.attributes.breasts + statBonus),
+              nasty: Math.min(99, c.attributes.nasty + statBonus),
+              pop: Math.min(99, (c.attributes.pop ?? 80) + statBonus),
+            },
+          };
+        }),
+        progCfg.synergyRules as any
+      );
+      const aiSynergyResult = evaluateDeckSynergies(
+        aiDeck.map((c) => ({
+          id: c._id.toString(),
+          name: c.name,
+          series: c.series,
+          rarity: c.rarity,
+          cardType: c.cardType,
+          overall: c.overall,
+          attributes: c.attributes,
+        })),
+        progCfg.synergyRules as any
+      );
+      for (const c of playerDeck) {
+        const cid = c._id.toString();
+        playerCardHp[cid] = (playerCardHp[cid] ?? 6) + (playerSynergyResult.perCardBonuses[cid]?.hp ?? 0);
+      }
+      for (const c of aiDeck) {
+        const cid = c._id.toString();
+        aiCardHp[cid] = (aiCardHp[cid] ?? 6) + (aiSynergyResult.perCardBonuses[cid]?.hp ?? 0);
+      }
       const playerLevel = computeLevelWithConfig(user.exp, progCfg.expPerLevel).level;
 
       if (!storyId && !seasonId && !offlinePractice) {
@@ -319,6 +369,35 @@ router.post(
         referenceId: bot._id.toString(),
       });
 
+      let stakeAmount = 0;
+      let stakePayout = 0;
+      if (!offlinePractice && stakeCoins > 0) {
+        let tier;
+        try {
+          tier = resolveStakeTier(stakeCoins, playerLevel);
+        } catch (err) {
+          throw new AppError(err instanceof Error ? err.message : "Invalid stake", 400);
+        }
+        const stakedUser = await UserModel.findOneAndUpdate(
+          { _id: userId, coins: { $gte: tier.amount } },
+          { $inc: { coins: -tier.amount } },
+          { new: true }
+        );
+        if (!stakedUser) {
+          throw new AppError(`Insufficient Gold for ${tier.amount}G stake`, 400);
+        }
+        stakeAmount = tier.amount;
+        stakePayout = tier.payout;
+        await EconomyTransactionModel.create({
+          userId,
+          type: "battle_reward",
+          amount: -tier.amount,
+          balanceAfter: stakedUser.coins,
+          description: `Battle Stake (${tier.label}) vs ${bot.name}`,
+          referenceId: bot._id.toString(),
+        });
+      }
+
       const userFetish = user?.selectedFetish || "any";
       const relationVars = await buildRelationVars(user?.relationshipSlots ?? []);
 
@@ -346,6 +425,9 @@ router.post(
         aiCardHp,
         playerCooldowns: {},
         aiCooldowns: {},
+        playerSynergies: playerSynergyResult.activeSynergies,
+        playerSynergyBonuses: playerSynergyResult.perCardBonuses,
+        aiSynergyBonuses: aiSynergyResult.perCardBonuses,
         usedAttributes: [],
         turnOwner: "player",
         pendingAiMove: null,
@@ -353,6 +435,8 @@ router.post(
         maxRounds: getMaxRounds(mode),
         playerScore: 0,
         aiScore: 0,
+        stakeCoins: stakeAmount,
+        stakePayoutCoins: stakePayout,
         rounds: [],
         narrativeLog: [openingNarrative],
       });
@@ -404,6 +488,9 @@ router.post(
           pendingAiMove: battle.pendingAiMove,
           playerScore: battle.playerScore,
           aiScore: battle.aiScore,
+          stakeCoins: battle.stakeCoins ?? 0,
+          stakePayoutCoins: battle.stakePayoutCoins ?? 0,
+          playerSynergies: playerSynergyResult.activeSynergies,
           playerDeck: playerDeck.map(formatCard),
           aiDeck: aiDeck.map(formatCard),
           playerCardHp,
@@ -534,7 +621,12 @@ router.post(
         playerInvItem?.stars ?? 1,
         playerInvItem?.cardLevel ?? 1
       );
-      const playerVal = playerCard.attributes[effectiveAttribute] + starBonus;
+      const playerSynBonus = getCardAttributeSynergyBonus(
+        battle.playerSynergyBonuses as any,
+        playerCardId,
+        effectiveAttribute
+      );
+      const playerVal = Math.min(99, playerCard.attributes[effectiveAttribute] + starBonus + playerSynBonus);
       let aiCard: ICard;
       if (battle.turnOwner === "ai" && battle.pendingAiMove) {
         aiCard =
@@ -545,7 +637,12 @@ router.post(
         aiCard = pickAiCard(aiPool, effectiveAttribute, bot.personality, playerVal);
       }
       const aiCardIdStr = aiCard._id.toString();
-      const rawAiVal = aiCard.attributes[effectiveAttribute];
+      const aiSynBonus = getCardAttributeSynergyBonus(
+        battle.aiSynergyBonuses as any,
+        aiCardIdStr,
+        effectiveAttribute
+      );
+      const rawAiVal = Math.min(99, aiCard.attributes[effectiveAttribute] + aiSynBonus);
 
       const playerType: CardType = playerCard.cardType ?? "UNCLASSIFIED";
       const aiType: CardType = aiCard.cardType ?? "UNCLASSIFIED";
@@ -719,19 +816,18 @@ router.post(
           rewardShards = matchWinner === "player" ? 5 : 3;
         } else if (matchWinner === "player") {
           const ddUsed = Boolean(battle.playerDoubleDownUsed || doubleDown);
-          rewardCoins = ddUsed
-            ? Math.round(bot.rewardCoins * 1.5)
-            : bot.rewardCoins;
-          rewardExp = bot.rewardExp;
-          rewardShards = 5;
+          const baseBotCoins = Math.max(20, Math.round(bot.rewardCoins * 0.45));
+          rewardCoins = (ddUsed ? Math.round(baseBotCoins * 1.5) : baseBotCoins) + (battle.stakePayoutCoins ?? 0);
+          rewardExp = Math.max(15, Math.round(bot.rewardExp * 0.55));
+          rewardShards = 3;
         } else if (matchWinner === "draw") {
-          rewardCoins = Math.round(bot.rewardCoins * 0.4);
-          rewardExp = Math.round(bot.rewardExp * 0.5);
-          rewardShards = 3;
+          rewardCoins = Math.max(10, Math.round(bot.rewardCoins * 0.2)) + (battle.stakeCoins ?? 0);
+          rewardExp = Math.max(10, Math.round(bot.rewardExp * 0.3));
+          rewardShards = 1;
         } else {
-          rewardCoins = Math.max(15, Math.round(bot.rewardCoins * 0.2));
-          rewardExp = Math.max(15, Math.round(bot.rewardExp * 0.3));
-          rewardShards = 3;
+          rewardCoins = (battle.stakeCoins ?? 0) > 0 ? 0 : Math.max(5, Math.round(bot.rewardCoins * 0.1));
+          rewardExp = Math.max(10, Math.round(bot.rewardExp * 0.2));
+          rewardShards = 1;
         }
 
         closingNarrative = await buildDynamicNarrative(
@@ -1239,6 +1335,8 @@ router.post(
           maxRounds: updatedBattle.maxRounds,
           playerScore: updatedBattle.playerScore,
           aiScore: updatedBattle.aiScore,
+          stakeCoins: updatedBattle.stakeCoins ?? 0,
+          stakePayoutCoins: updatedBattle.stakePayoutCoins ?? 0,
           playerCardHp,
           aiCardHp,
           playerCooldowns,
@@ -1269,5 +1367,34 @@ router.post(
     }
   }
 );
+
+router.post("/:id/forfeit", requireAuth, async (req: AuthedRequest, res, next) => {
+  try {
+    const userId = req.auth!.userId;
+    const battle = await BattleModel.findOneAndUpdate(
+      { _id: req.params.id, userId, status: "active" },
+      {
+        $set: { status: "completed", winner: "ai", rewardAwarded: true },
+        $push: { narrativeLog: "Player forfeited the match." },
+      },
+      { new: true }
+    );
+    if (!battle) {
+      res.json({ ok: true });
+      return;
+    }
+    const user = await UserModel.findByIdAndUpdate(
+      userId,
+      {
+        $inc: { "stats.battlesPlayed": 1, "stats.losses": 1 },
+        $set: { winStreak: 0 },
+      },
+      { new: true }
+    );
+    res.json({ ok: true, user: user ? sanitizeUser(user) : undefined });
+  } catch (err) {
+    next(err);
+  }
+});
 
 export const battlesRouter = router;

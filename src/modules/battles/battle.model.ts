@@ -53,6 +53,9 @@ export interface IBattle extends Document {
   playerDebuffUntilRound: number;
   aiDebuffUntilRound: number;
   playerDoubleDownUsed: boolean;
+  playerSynergies?: Record<string, unknown>[];
+  playerSynergyBonuses?: Record<string, unknown>;
+  aiSynergyBonuses?: Record<string, unknown>;
   usedAttributes: BattleAttribute[];
   turnOwner: "player" | "ai";
   pendingAiMove?: {
@@ -72,6 +75,8 @@ export interface IBattle extends Document {
   rewardAwarded: boolean;
   rewardCoins: number;
   rewardExp: number;
+  stakeCoins: number;
+  stakePayoutCoins: number;
 }
 
 const battleSchema = new Schema<IBattle>(
@@ -101,6 +106,9 @@ const battleSchema = new Schema<IBattle>(
     playerDebuffUntilRound: { type: Number, default: 0 },
     aiDebuffUntilRound: { type: Number, default: 0 },
     playerDoubleDownUsed: { type: Boolean, default: false },
+    playerSynergies: { type: [Schema.Types.Mixed], default: [] },
+    playerSynergyBonuses: { type: Schema.Types.Mixed, default: {} },
+    aiSynergyBonuses: { type: Schema.Types.Mixed, default: {} },
     usedAttributes: { type: [String], default: [] },
     turnOwner: { type: String, enum: ["player", "ai"], default: "player" },
     pendingAiMove: { type: Schema.Types.Mixed, default: null },
@@ -120,7 +128,7 @@ const battleSchema = new Schema<IBattle>(
         aiCardId: { type: Schema.Types.ObjectId, ref: "Card" },
         attribute: {
           type: String,
-          enum: ["face", "ass", "kink", "breasts", "nasty"],
+          enum: ["face", "ass", "kink", "breasts", "nasty", "pop"],
         },
         playerValue: Number,
         aiValue: Number,
@@ -144,6 +152,8 @@ const battleSchema = new Schema<IBattle>(
     rewardAwarded: { type: Boolean, default: false },
     rewardCoins: { type: Number, default: 0 },
     rewardExp: { type: Number, default: 0 },
+    stakeCoins: { type: Number, default: 0, min: 0 },
+    stakePayoutCoins: { type: Number, default: 0, min: 0 },
   },
   { timestamps: true }
 );

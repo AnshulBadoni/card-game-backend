@@ -50,6 +50,11 @@ export interface IPvpMatch extends Document {
   player2DebuffUntilRound: number;
   player1DoubleDownUsed: boolean;
   player2DoubleDownUsed: boolean;
+  player1Synergies?: Record<string, unknown>[];
+  player2Synergies?: Record<string, unknown>[];
+  player1SynergyBonuses?: Record<string, unknown>;
+  player2SynergyBonuses?: Record<string, unknown>;
+  processedMoveKeys?: string[];
   usedAttributes: BattleAttribute[];
   turnOwner: PvpPlayerRole;
   turnPhase: PvpTurnPhase;
@@ -75,6 +80,12 @@ export interface IPvpMatch extends Document {
   player1RewardExp: number;
   player2RewardCoins: number;
   player2RewardExp: number;
+  player1RatingDelta?: number;
+  player2RatingDelta?: number;
+  player1StakeCoins?: number;
+  player2StakeCoins?: number;
+  player1StakePayout?: number;
+  player2StakePayout?: number;
   version: number;
   createdAt: Date;
   updatedAt: Date;
@@ -113,6 +124,11 @@ const pvpMatchSchema = new Schema<IPvpMatch>(
     player2DebuffUntilRound: { type: Number, default: 0 },
     player1DoubleDownUsed: { type: Boolean, default: false },
     player2DoubleDownUsed: { type: Boolean, default: false },
+    player1Synergies: { type: [Schema.Types.Mixed], default: [] },
+    player2Synergies: { type: [Schema.Types.Mixed], default: [] },
+    player1SynergyBonuses: { type: Schema.Types.Mixed, default: {} },
+    player2SynergyBonuses: { type: Schema.Types.Mixed, default: {} },
+    processedMoveKeys: { type: [String], default: [] },
     usedAttributes: { type: [String], default: [] },
     turnOwner: { type: String, enum: ["player1", "player2"], default: "player1" },
     turnPhase: { type: String, enum: ["pick_lead", "pick_counter"], default: "pick_lead" },
@@ -160,6 +176,12 @@ const pvpMatchSchema = new Schema<IPvpMatch>(
     player1RewardExp: { type: Number, default: 0 },
     player2RewardCoins: { type: Number, default: 0 },
     player2RewardExp: { type: Number, default: 0 },
+    player1RatingDelta: { type: Number, default: 0 },
+    player2RatingDelta: { type: Number, default: 0 },
+    player1StakeCoins: { type: Number, default: 0, min: 0 },
+    player2StakeCoins: { type: Number, default: 0, min: 0 },
+    player1StakePayout: { type: Number, default: 0, min: 0 },
+    player2StakePayout: { type: Number, default: 0, min: 0 },
     version: { type: Number, default: 1 },
   },
   { timestamps: true }

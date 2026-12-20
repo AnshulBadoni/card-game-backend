@@ -275,4 +275,89 @@ router.get("/leaderboard", requireAuth, async (_req, res, next) => {
   }
 });
 
+router.get("/showcase/:userId", requireAuth, async (req: AuthedRequest, res, next) => {
+  try {
+    const targetId = req.params.userId;
+    const isSelf = targetId === req.auth!.userId;
+    const target = await UserModel.findById(targetId)
+      .select("username exp rating peakRating stats tournamentWins avatarId profilePublic pinnedCardIds clubId")
+      .populate("avatarId", "imageUrl")
+      .populate("pinnedCardIds", "name series rarity overall portraitUrl")
+      .populate("clubId", "name tag emblemColor");
+    if (!target) {
+      res.status(404).json({ error: "Player not found" });
+      return;
+    }
+    if (!isSelf && target.profilePublic === false) {
+      res.json({
+        showcase: {
+          userId: target._id.toString(),
+          username: target.username,
+          profilePublic: false,
+          privateNotice: "This player's profile is set to private.",
+        },
+      });
+      return;
+    }
+    const wins = target.stats?.wins ?? 0;
+    const battles = target.stats?.battlesPlayed ?? 0;
+    res.json({
+      showcase: {
+        userId: target._id.toString(),
+        username: target.username,
+        profilePublic: target.profilePublic ?? true,
+        level: Math.max(1, Math.floor((target.exp ?? 100) / 100)),
+        rating: target.rating ?? 1000,
+        peakRating: target.peakRating ?? 1000,
+        wins,
+        losses: target.stats?.losses ?? 0,
+        battlesPlayed: battles,
+        winRate: battles > 0 ? Math.round((wins / battles) * 100) : 0,
+        tournamentWins: target.tournamentWins ?? 0,
+        avatarUrl: (target.avatarId as any)?.imageUrl ?? "",
+        club: target.clubId
+          ? {
+              id: (target.clubId as any)._id?.toString(),
+              name: (target.clubId as any).name,
+              tag: (target.clubId as any).tag,
+              emblemColor: (target.clubId as any).emblemColor,
+            }
+          : null,
+        pinnedCards: (target.pinnedCardIds ?? []).map((c: any) => ({
+          id: c._id?.toString(),
+          name: c.name,
+          series: c.series,
+          rarity: c.rarity,
+          overall: c.overall,
+          portraitUrl: c.portraitUrl,
+        })),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch("/showcase", requireAuth, async (req: AuthedRequest, res, next) => {
+  try {
+    const userId = req.auth!.userId;
+    const { profilePublic, pinnedCardIds } = req.body ?? {};
+    const update: Record<string, unknown> = {};
+    if (typeof profilePublic === "boolean") {
+      update.profilePublic = profilePublic;
+    }
+    if (Array.isArray(pinnedCardIds)) {
+      update.pinnedCardIds = pinnedCardIds.slice(0, 3);
+    }
+    const user = await UserModel.findByIdAndUpdate(userId, { $set: update }, { new: true });
+    if (!user) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+    res.json({ user: sanitizeUser(user) });
+  } catch (err) {
+    next(err);
+  }
+});
+
 export const usersRouter = router;

@@ -12,6 +12,11 @@ import {
   rollNextRoundModifier,
   TYPE_ABILITY_CONFIG,
 } from "../../utils/typeBattleMechanics.js";
+import {
+  evaluateDeckSynergies,
+  getCardAttributeSynergyBonus,
+} from "../../utils/synergyEngine.js";
+import { resolveStakeTier } from "../../utils/battleStakes.js";
 import type { RoundModifier } from "../../utils/typeBattleMechanics.js";
 import type { CardType } from "../../utils/typeClassifier.js";
 import { BattleAttribute } from "../bots/bot.model.js";
@@ -42,20 +47,24 @@ const TURN_TIMEOUT_MS = 45_000;
 const QUEUE_STALE_MS = 2 * 60_000;
 
 const MODE_REWARDS: Record<PvpBattleMode, { winCoins: number; winExp: number }> = {
-  quick_duel: { winCoins: 150, winExp: 80 },
-  team: { winCoins: 180, winExp: 95 },
-  best_of_five: { winCoins: 200, winExp: 110 },
-  draft: { winCoins: 200, winExp: 110 },
+  quick_duel: { winCoins: 240, winExp: 120 },
+  team: { winCoins: 280, winExp: 140 },
+  best_of_five: { winCoins: 320, winExp: 160 },
+  draft: { winCoins: 320, winExp: 160 },
 };
+
+const FORFEIT_EXP_PENALTY = 25;
 
 const createOrQueueSchema = z.object({
   mode: z.enum(["quick_duel", "best_of_five", "draft", "team"]),
   playerCardIds: z.array(z.string()).optional(),
+  stakeCoins: z.coerce.number().int().min(0).optional().default(0),
 });
 
 const joinRoomSchema = z.object({
   roomCode: z.string().trim().min(4).max(12),
   playerCardIds: z.array(z.string()).optional(),
+  stakeCoins: z.coerce.number().int().min(0).optional().default(0),
 });
 
 const playMoveSchema = z.object({
@@ -63,6 +72,7 @@ const playMoveSchema = z.object({
   attribute: z.enum(["face", "ass", "kink", "breasts", "nasty", "pop"]).optional(),
   useAbility: z.boolean().optional().default(false),
   doubleDown: z.boolean().optional().default(false),
+  idempotencyKey: z.string().max(80).optional(),
 });
 
 function getMaxRounds(mode: PvpBattleMode): number {
@@ -184,11 +194,11 @@ function computePvpRewards(
       return {
         coins: dd ? Math.round(base.winCoins * 1.5) : base.winCoins,
         exp: base.winExp,
-        shards: 5,
+        shards: 6,
       };
     }
     if (forfeitedBy === role) {
-      return { coins: 0, exp: 0, shards: 0 };
+      return { coins: 0, exp: -FORFEIT_EXP_PENALTY, shards: 0 };
     }
     return {
       coins: Math.round(base.winCoins * 0.25),
@@ -216,6 +226,22 @@ async function awardPvpMatchRewards(matchId: string): Promise<IPvpMatch | null> 
       match.player2DoubleDownUsed
     );
     const progCfg = await getProgressionConfig(session);
+    const rankedCfg = progCfg.rankedConfig;
+    const baseRating = rankedCfg?.baseRating ?? 1000;
+    const kFactor = rankedCfg?.kFactor ?? 32;
+    const ratingFloor = rankedCfg?.ratingFloor ?? 600;
+
+    const [p1Doc, p2Doc] = await Promise.all([
+      UserModel.findById(match.player1Id).select("rating peakRating").session(session ?? null),
+      UserModel.findById(match.player2Id).select("rating peakRating").session(session ?? null),
+    ]);
+    const r1 = p1Doc?.rating ?? baseRating;
+    const r2 = p2Doc?.rating ?? baseRating;
+    const expected1 = 1 / (1 + Math.pow(10, (r2 - r1) / 400));
+    const score1 = match.winner === "player1" ? 1 : match.winner === "player2" ? 0 : 0.5;
+    const rawDelta1 = Math.round(kFactor * (score1 - expected1));
+    const delta1 = match.winner === "draw" ? rawDelta1 : match.winner === "player1" ? Math.max(4, rawDelta1) : Math.min(-4, rawDelta1);
+    const delta2 = -delta1;
 
     const entries: Array<{
       uid: string;
@@ -249,10 +275,28 @@ async function awardPvpMatchRewards(matchId: string): Promise<IPvpMatch | null> 
       const streakBonus = won
         ? getWinStreakMultiplier(nextWinStreak)
         : { coinMultiplier: 1, bonusShards: 0 };
-      const finalCoins = Math.round(entry.reward.coins * streakBonus.coinMultiplier);
+      const myStake =
+        entry.role === "player1" ? match.player1StakeCoins ?? 0 : match.player2StakeCoins ?? 0;
+      const stakeBonus =
+        match.winner === entry.role
+          ? entry.role === "player1"
+            ? match.player1StakePayout ?? 0
+            : match.player2StakePayout ?? 0
+          : match.winner === "draw"
+          ? myStake
+          : 0;
+      const finalCoins =
+        lost && myStake > 0
+          ? 0
+          : Math.round(entry.reward.coins * streakBonus.coinMultiplier) + stakeBonus;
       const finalShards = entry.reward.shards + streakBonus.bonusShards;
       entry.reward.coins = finalCoins;
       entry.reward.shards = finalShards;
+
+      const prevRating = existingUser.rating ?? baseRating;
+      const ratingDelta = entry.role === "player1" ? delta1 : delta2;
+      const nextRating = Math.max(ratingFloor, prevRating + ratingDelta);
+      const nextPeakRating = Math.max(existingUser.peakRating ?? baseRating, nextRating);
 
       const updatedUser = await UserModel.findByIdAndUpdate(
         entry.uid,
@@ -267,6 +311,8 @@ async function awardPvpMatchRewards(matchId: string): Promise<IPvpMatch | null> 
           $set: {
             winStreak: nextWinStreak,
             bestWinStreak: nextBestStreak,
+            rating: nextRating,
+            peakRating: nextPeakRating,
           },
         },
         { new: true, session: session ?? undefined }
@@ -281,6 +327,9 @@ async function awardPvpMatchRewards(matchId: string): Promise<IPvpMatch | null> 
           session,
           referenceId: match._id.toString(),
         });
+        await updatedUser.save({ session: session ?? undefined });
+      } else if (entry.reward.exp < 0) {
+        updatedUser.exp = Math.max(100, (updatedUser.exp ?? 100) + entry.reward.exp);
         await updatedUser.save({ session: session ?? undefined });
       }
 
@@ -305,6 +354,8 @@ async function awardPvpMatchRewards(matchId: string): Promise<IPvpMatch | null> 
     match.player1RewardExp = rewards.p1.exp;
     match.player2RewardCoins = rewards.p2.coins;
     match.player2RewardExp = rewards.p2.exp;
+    match.player1RatingDelta = delta1;
+    match.player2RatingDelta = delta2;
     await match.save({ session: session ?? undefined });
     return match;
   });
@@ -386,6 +437,19 @@ async function formatPvpMatchForUser(match: IPvpMatch, userId: string) {
     const myCard = cardMap.get(myCardId);
     const oppCard = cardMap.get(oppCardId);
     if (myCard && oppCard) {
+      const winRawCard =
+        lastRound.winner === role ? myCard : lastRound.winner !== "draw" ? oppCard : null;
+      const loseRawCard =
+        lastRound.winner === role ? oppCard : lastRound.winner !== "draw" ? myCard : null;
+      const winnerVideoUrl = winRawCard
+        ? winRawCard.winVideoUrls?.[0] ||
+          winRawCard.winVideoUrl ||
+          loseRawCard?.loseVideoUrls?.[0] ||
+          loseRawCard?.loseVideoUrl ||
+          null
+        : null;
+      const p1HpMap = match.player1CardHp ?? {};
+      const p2HpMap = match.player2CardHp ?? {};
       latestRoundResult = {
         roundNumber: lastRound.roundNumber,
         attribute: lastRound.attribute,
@@ -422,6 +486,9 @@ async function formatPvpMatchForUser(match: IPvpMatch, userId: string) {
           ? "player"
           : "opponent",
         modifier: lastRound.modifier ?? "normal",
+        winnerVideoUrl,
+        playerHpAfter: (isP1 ? p1HpMap[myCardId] : p2HpMap[myCardId]) ?? 0,
+        opponentHpAfter: (isP1 ? p2HpMap[oppCardId] : p1HpMap[oppCardId]) ?? 0,
       };
     }
   }
@@ -484,9 +551,66 @@ async function formatPvpMatchForUser(match: IPvpMatch, userId: string) {
       : "opponent",
     rewardCoins: isP1 ? match.player1RewardCoins : match.player2RewardCoins,
     rewardExp: isP1 ? match.player1RewardExp : match.player2RewardExp,
+    playerSynergies: isP1 ? match.player1Synergies ?? [] : match.player2Synergies ?? [],
     latestRoundResult,
     opponentJoined: Boolean(match.player2Id && otherRole),
   };
+}
+
+async function buildDeckSynergyAndHp(deck: ICard[], baseHpMap: Record<string, number>) {
+  const progCfg = await getProgressionConfig();
+  const syn = evaluateDeckSynergies(
+    deck.map((c) => ({
+      id: c._id.toString(),
+      name: c.name,
+      series: c.series,
+      rarity: c.rarity,
+      cardType: c.cardType,
+      overall: c.overall,
+      attributes: c.attributes,
+    })),
+    progCfg.synergyRules as any
+  );
+  const hpMap = { ...baseHpMap };
+  for (const c of deck) {
+    const cid = c._id.toString();
+    hpMap[cid] = (hpMap[cid] ?? 6) + (syn.perCardBonuses[cid]?.hp ?? 0);
+  }
+  return { hpMap, activeSynergies: syn.activeSynergies, perCardBonuses: syn.perCardBonuses };
+}
+
+async function deductPvpStake(
+  userId: string,
+  userExp: number,
+  stakeCoins: number,
+  label: string
+): Promise<{ stakeAmount: number; stakePayout: number }> {
+  if (!stakeCoins || stakeCoins <= 0) return { stakeAmount: 0, stakePayout: 0 };
+  const progCfg = await getProgressionConfig();
+  const level = Math.max(1, Math.floor((userExp ?? 100) / (progCfg.expPerLevel || 100)));
+  let tier;
+  try {
+    tier = resolveStakeTier(stakeCoins, level);
+  } catch (err) {
+    throw new AppError(err instanceof Error ? err.message : "Invalid stake", 400);
+  }
+  const stakedUser = await UserModel.findOneAndUpdate(
+    { _id: userId, coins: { $gte: tier.amount } },
+    { $inc: { coins: -tier.amount } },
+    { new: true }
+  );
+  if (!stakedUser) {
+    throw new AppError(`Insufficient Gold for ${tier.amount}G stake`, 400);
+  }
+  await EconomyTransactionModel.create({
+    userId,
+    type: "battle_reward",
+    amount: -tier.amount,
+    balanceAfter: stakedUser.coins,
+    description: `PvP Stake (${tier.label}) — ${label}`,
+    referenceId: label,
+  });
+  return { stakeAmount: tier.amount, stakePayout: tier.payout };
 }
 
 router.post(
@@ -496,13 +620,23 @@ router.post(
   async (req: AuthedRequest, res, next) => {
     try {
       const userId = req.auth!.userId;
-      const { mode, playerCardIds } = req.body as z.infer<typeof createOrQueueSchema>;
+      const { mode, playerCardIds, stakeCoins = 0 } = req.body as z.infer<typeof createOrQueueSchema>;
 
       const user = await UserModel.findById(userId);
       if (!user) throw new AppError("User not found", 404);
 
+      const { stakeAmount, stakePayout } = await deductPvpStake(
+        userId,
+        user.exp,
+        stakeCoins,
+        `PvP (${mode})`
+      );
+
       const deck = await resolvePlayerDeck(userId, mode, playerCardIds);
-      const hpMap = buildHpMap(deck);
+      const { hpMap, activeSynergies, perCardBonuses } = await buildDeckSynergyAndHp(
+        deck,
+        buildHpMap(deck)
+      );
 
       // Cancel any stale waiting quick-match created by this same user
       await PvpMatchModel.updateMany(
@@ -526,6 +660,10 @@ router.post(
             player2AvatarUrl: "",
             player2DeckCardIds: deck.map((c) => c._id),
             player2CardHp: hpMap,
+            player2Synergies: activeSynergies,
+            player2SynergyBonuses: perCardBonuses,
+            player2StakeCoins: stakeAmount,
+            player2StakePayout: stakePayout,
             status: "active",
             turnDeadline: new Date(Date.now() + TURN_TIMEOUT_MS),
           },
@@ -551,6 +689,10 @@ router.post(
         player1AvatarUrl: "",
         player1DeckCardIds: deck.map((c) => c._id),
         player1CardHp: hpMap,
+        player1Synergies: activeSynergies,
+        player1SynergyBonuses: perCardBonuses,
+        player1StakeCoins: stakeAmount,
+        player1StakePayout: stakePayout,
         maxRounds: getMaxRounds(mode),
         turnOwner: "player1",
         turnPhase: "pick_lead",
@@ -571,13 +713,23 @@ router.post(
   async (req: AuthedRequest, res, next) => {
     try {
       const userId = req.auth!.userId;
-      const { mode, playerCardIds } = req.body as z.infer<typeof createOrQueueSchema>;
+      const { mode, playerCardIds, stakeCoins = 0 } = req.body as z.infer<typeof createOrQueueSchema>;
 
       const user = await UserModel.findById(userId);
       if (!user) throw new AppError("User not found", 404);
 
+      const { stakeAmount, stakePayout } = await deductPvpStake(
+        userId,
+        user.exp,
+        stakeCoins,
+        `PvP (${mode})`
+      );
+
       const deck = await resolvePlayerDeck(userId, mode, playerCardIds);
-      const hpMap = buildHpMap(deck);
+      const { hpMap, activeSynergies, perCardBonuses } = await buildDeckSynergyAndHp(
+        deck,
+        buildHpMap(deck)
+      );
 
       let roomCode = generateRoomCode();
       for (let attempt = 0; attempt < 5; attempt++) {
@@ -596,6 +748,10 @@ router.post(
         player1AvatarUrl: "",
         player1DeckCardIds: deck.map((c) => c._id),
         player1CardHp: hpMap,
+        player1Synergies: activeSynergies,
+        player1SynergyBonuses: perCardBonuses,
+        player1StakeCoins: stakeAmount,
+        player1StakePayout: stakePayout,
         maxRounds: getMaxRounds(mode),
         turnOwner: "player1",
         turnPhase: "pick_lead",
@@ -616,11 +772,18 @@ router.post(
   async (req: AuthedRequest, res, next) => {
     try {
       const userId = req.auth!.userId;
-      const { roomCode, playerCardIds } = req.body as z.infer<typeof joinRoomSchema>;
+      const { roomCode, playerCardIds, stakeCoins = 0 } = req.body as z.infer<typeof joinRoomSchema>;
       const normalizedCode = roomCode.toUpperCase();
 
       const user = await UserModel.findById(userId);
       if (!user) throw new AppError("User not found", 404);
+
+      const { stakeAmount, stakePayout } = await deductPvpStake(
+        userId,
+        user.exp,
+        stakeCoins,
+        `Join Room ${normalizedCode}`
+      );
 
       const existing = await PvpMatchModel.findOne({
         roomCode: normalizedCode,
@@ -634,7 +797,10 @@ router.post(
       }
 
       const deck = await resolvePlayerDeck(userId, existing.mode, playerCardIds);
-      const hpMap = buildHpMap(deck);
+      const { hpMap, activeSynergies, perCardBonuses } = await buildDeckSynergyAndHp(
+        deck,
+        buildHpMap(deck)
+      );
 
       const joined = await PvpMatchModel.findOneAndUpdate(
         { _id: existing._id, status: "waiting" },
@@ -645,6 +811,10 @@ router.post(
             player2AvatarUrl: "",
             player2DeckCardIds: deck.map((c) => c._id),
             player2CardHp: hpMap,
+            player2Synergies: activeSynergies,
+            player2SynergyBonuses: perCardBonuses,
+            player2StakeCoins: stakeAmount,
+            player2StakePayout: stakePayout,
             status: "active",
             turnDeadline: new Date(Date.now() + TURN_TIMEOUT_MS),
           },
@@ -666,6 +836,40 @@ router.post(
     }
   }
 );
+
+router.get("/active", requireAuth, async (req: AuthedRequest, res, next) => {
+  try {
+    const userId = req.auth!.userId;
+    const staleCutoff = new Date(Date.now() - QUEUE_STALE_MS);
+    await PvpMatchModel.updateMany(
+      {
+        status: "waiting",
+        isPrivate: false,
+        updatedAt: { $lt: staleCutoff },
+      },
+      { $set: { status: "cancelled" } }
+    );
+
+    const activeMatch = await PvpMatchModel.findOne({
+      $or: [{ player1Id: userId }, { player2Id: userId }],
+      status: { $in: ["waiting", "active"] },
+    }).sort({ updatedAt: -1 });
+
+    if (!activeMatch) {
+      res.json({ match: null });
+      return;
+    }
+
+    const checked = await checkAndApplyTimeout(activeMatch);
+    if (checked.status !== "waiting" && checked.status !== "active") {
+      res.json({ match: null });
+      return;
+    }
+    res.json({ match: await formatPvpMatchForUser(checked, userId) });
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.get("/:id", requireAuth, async (req: AuthedRequest, res, next) => {
   try {
@@ -708,10 +912,17 @@ router.post(
         attribute: requestedAttribute,
         useAbility = false,
         doubleDown = false,
+        idempotencyKey,
       } = req.body as z.infer<typeof playMoveSchema>;
 
       const rawMatch = await PvpMatchModel.findById(req.params.id);
       if (!rawMatch) throw new AppError("Match not found", 404);
+
+      if (idempotencyKey && rawMatch.processedMoveKeys?.includes(`${userId}:${idempotencyKey}`)) {
+        const checked = await checkAndApplyTimeout(rawMatch);
+        res.json({ match: await formatPvpMatchForUser(checked, userId) });
+        return;
+      }
 
       const isP1 = rawMatch.player1Id.toString() === userId;
       const isP2 = rawMatch.player2Id?.toString() === userId;
@@ -785,6 +996,9 @@ router.post(
               ...(!isP1 && doubleDown ? { player2DoubleDownUsed: true } : {}),
               turnDeadline: new Date(Date.now() + TURN_TIMEOUT_MS),
             },
+            ...(idempotencyKey
+              ? { $push: { processedMoveKeys: `${userId}:${idempotencyKey}` } }
+              : {}),
             $inc: { version: 1 },
           },
           { new: true }
@@ -815,8 +1029,18 @@ router.post(
 
       const p1StarBonus = getCardUpgradeBonuses(p1Inv?.stars ?? 1, p1Inv?.cardLevel ?? 1).statBonus;
       const p2StarBonus = getCardUpgradeBonuses(p2Inv?.stars ?? 1, p2Inv?.cardLevel ?? 1).statBonus;
-      const p1Base = p1Card.attributes[effectiveAttribute] + p1StarBonus;
-      const p2Base = p2Card.attributes[effectiveAttribute] + p2StarBonus;
+      const p1SynBonus = getCardAttributeSynergyBonus(
+        match.player1SynergyBonuses as any,
+        p1CardId,
+        effectiveAttribute
+      );
+      const p2SynBonus = getCardAttributeSynergyBonus(
+        match.player2SynergyBonuses as any,
+        p2CardId,
+        effectiveAttribute
+      );
+      const p1Base = Math.min(99, p1Card.attributes[effectiveAttribute] + p1StarBonus + p1SynBonus);
+      const p2Base = Math.min(99, p2Card.attributes[effectiveAttribute] + p2StarBonus + p2SynBonus);
 
       const p1Type: CardType = p1Card.cardType ?? "UNCLASSIFIED";
       const p2Type: CardType = p2Card.cardType ?? "UNCLASSIFIED";
@@ -971,6 +1195,7 @@ router.post(
           $push: {
             rounds: roundRecord,
             narrativeLog: narrative,
+            ...(idempotencyKey ? { processedMoveKeys: `${userId}:${idempotencyKey}` } : {}),
           },
           $set: {
             player1CardHp: p1Hp,
@@ -1039,7 +1264,18 @@ router.post("/:id/cancel", requireAuth, async (req: AuthedRequest, res, next) =>
       match.status = "cancelled";
       match.version += 1;
       await match.save();
-      res.json({ match: await formatPvpMatchForUser(match, userId) });
+      let refundedUser = null;
+      if ((match.player1StakeCoins ?? 0) > 0) {
+        refundedUser = await UserModel.findByIdAndUpdate(
+          userId,
+          { $inc: { coins: match.player1StakeCoins } },
+          { new: true }
+        );
+      }
+      res.json({
+        match: await formatPvpMatchForUser(match, userId),
+        user: refundedUser ? sanitizeUser(refundedUser) : undefined,
+      });
       return;
     }
 

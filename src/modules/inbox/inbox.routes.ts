@@ -14,6 +14,18 @@ import { processSeasonStartNotifications } from "./inbox.service.js";
 const router = Router();
 router.use(requireAuth);
 const broadcastSchema = z.object({ title: z.string().trim().min(1).max(100), message: z.string().trim().max(2000).default(""), gifUrl: z.string().trim().url().optional().or(z.literal("")) });
+const giftSchema = z.object({
+  targetType: z.enum(["all", "user"]).default("all"),
+  targetQuery: z.string().trim().optional().default(""),
+  title: z.string().trim().min(1).max(100),
+  message: z.string().trim().max(2000).default(""),
+  gifUrl: z.string().trim().url().optional().or(z.literal("")),
+  gold: z.coerce.number().int().min(0).default(0),
+  shards: z.coerce.number().int().min(0).default(0),
+  exp: z.coerce.number().int().min(0).default(0),
+  cardId: z.string().trim().optional().default(""),
+  cardQuantity: z.coerce.number().int().min(1).max(10).default(1),
+});
 const present = (n: any) => ({
   id: n._id.toString(), kind: n.kind, title: n.title, message: n.message, gifUrl: n.gifUrl ?? "",
   rewards: (n.rewards ?? []).map((r: any) => ({ type: r.type, quantity: r.quantity, cardId: r.cardId?.toString() })),
@@ -27,6 +39,58 @@ router.post("/admin/broadcast", requireAdmin, validateBody(broadcastSchema), asy
     if (!users.length) { res.json({ sent: 0 }); return; }
     await NotificationModel.insertMany(users.map((user: any) => ({ userId: user._id, kind: "system", title, message, gifUrl: gifUrl || "", rewards: [] })), { ordered: false });
     res.status(201).json({ sent: users.length });
+  } catch (e) { next(e); }
+});
+
+router.post("/admin/gift", requireAdmin, validateBody(giftSchema), async (req: AuthedRequest, res, next) => {
+  try {
+    const { targetType, targetQuery, title, message, gifUrl, gold, shards, exp, cardId, cardQuantity } = req.body as z.infer<typeof giftSchema>;
+    const rewards: any[] = [];
+    if (gold > 0) rewards.push({ type: "gold", quantity: gold });
+    if (shards > 0) rewards.push({ type: "shards", quantity: shards });
+    if (exp > 0) rewards.push({ type: "exp", quantity: exp });
+    if (cardId) {
+      const exists = await CardModel.exists({ _id: cardId, active: true });
+      if (!exists) throw new AppError("Selected gift card not found", 404);
+      rewards.push({ type: "card", quantity: cardQuantity, cardId });
+    }
+    if (rewards.length === 0 && !gifUrl) {
+      throw new AppError("Provide at least one reward (Gold, Shards, EXP, Card) or GIF", 400);
+    }
+
+    let targets: { _id: any }[] = [];
+    if (targetType === "user") {
+      if (!targetQuery) throw new AppError("Specify a username, email, or user ID", 400);
+      const user = await UserModel.findOne({
+        $or: [
+          { username: { $regex: `^${targetQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, $options: "i" } },
+          { email: targetQuery.toLowerCase() },
+          ...(targetQuery.match(/^[a-f0-9]{24}$/i) ? [{ _id: targetQuery }] : []),
+        ],
+      }).select("_id").lean();
+      if (!user) throw new AppError(`User "${targetQuery}" not found`, 404);
+      targets = [user];
+    } else {
+      targets = await UserModel.find({}).select("_id").lean();
+    }
+
+    if (!targets.length) {
+      res.json({ sent: 0 });
+      return;
+    }
+
+    await NotificationModel.insertMany(
+      targets.map((u: any) => ({
+        userId: u._id,
+        kind: "system",
+        title,
+        message,
+        gifUrl: gifUrl || "",
+        rewards,
+      })),
+      { ordered: false }
+    );
+    res.status(201).json({ sent: targets.length });
   } catch (e) { next(e); }
 });
 
@@ -64,15 +128,17 @@ router.post("/:id/claim", async (req: AuthedRequest, res, next) => {
     }
     const user = await UserModel.findById(req.auth!.userId);
     if (!user) throw new AppError("User not found", 404);
-    let gold = 0, exp = 0;
+    let gold = 0, exp = 0, shards = 0;
     for (const reward of notification.rewards ?? []) {
       if (reward.type === "gold") gold += reward.quantity;
+      if (reward.type === "shards") shards += reward.quantity;
       if (reward.type === "exp") exp += reward.quantity;
       if (reward.type === "card" && reward.cardId) {
         await InventoryModel.findOneAndUpdate({ userId: user._id, cardId: reward.cardId }, { $inc: { quantity: reward.quantity }, $setOnInsert: { userId: user._id, cardId: reward.cardId } }, { upsert: true, new: true });
       }
     }
     user.coins += gold;
+    user.shards = (user.shards ?? 0) + shards;
     const progressionConfig = await getProgressionConfig();
     await grantExpWithLevelRewards({ user, expGain: exp, config: progressionConfig, referenceId: `inbox:${notification._id}` });
     await user.save();

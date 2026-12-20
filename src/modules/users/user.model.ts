@@ -19,6 +19,13 @@ export interface IUser extends Document {
     losses: number;
     battlesPlayed: number;
   };
+  rating: number;
+  peakRating: number;
+  tournamentWins: number;
+  profilePublic: boolean;
+  pinnedCardIds: mongoose.Types.ObjectId[];
+  claimedCollectionGoalIds: string[];
+  clubId?: mongoose.Types.ObjectId | null;
   selectedFetish?: string;
   avatarId?: mongoose.Types.ObjectId | null;
   onboardingCompleted: boolean;
@@ -55,6 +62,13 @@ const userSchema = new Schema<IUser>(
       losses: { type: Number, default: 0 },
       battlesPlayed: { type: Number, default: 0 },
     },
+    rating: { type: Number, default: 1000, min: 0, index: true },
+    peakRating: { type: Number, default: 1000, min: 0 },
+    tournamentWins: { type: Number, default: 0, min: 0, index: true },
+    profilePublic: { type: Boolean, default: true },
+    pinnedCardIds: [{ type: Schema.Types.ObjectId, ref: "Card" }],
+    claimedCollectionGoalIds: { type: [String], default: [] },
+    clubId: { type: Schema.Types.ObjectId, ref: "Club", default: null, index: true },
     selectedFetish: { type: String, default: "" },
     avatarId: { type: Schema.Types.ObjectId, ref: "Avatar", default: null },
     onboardingCompleted: { type: Boolean, default: false },
@@ -101,6 +115,12 @@ export function sanitizeUser(user: IUser) {
     shards: user.shards ?? 0,
     packPityCounter: user.packPityCounter ?? 0,
     stats: user.stats,
+    rating: user.rating ?? 1000,
+    peakRating: user.peakRating ?? 1000,
+    tournamentWins: user.tournamentWins ?? 0,
+    profilePublic: user.profilePublic ?? true,
+    pinnedCardIds: (user.pinnedCardIds ?? []).map((id) => id.toString()),
+    clubId: user.clubId?.toString() ?? null,
     selectedFetish: user.selectedFetish || "",
     avatarId: user.avatarId?.toString() ?? null,
     onboardingCompleted: user.onboardingCompleted ?? false,

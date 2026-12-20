@@ -1,10 +1,10 @@
 import mongoose, { Document, Schema } from "mongoose";
-export type InboxReward = { type: "gold" | "exp" | "card"; quantity: number; cardId?: mongoose.Types.ObjectId };
+export type InboxReward = { type: "gold" | "exp" | "shards" | "card"; quantity: number; cardId?: mongoose.Types.ObjectId };
 export interface INotification extends Document {
   userId: mongoose.Types.ObjectId; seasonId?: mongoose.Types.ObjectId; kind: "season_launch" | "system";
   title: string; message: string; gifUrl?: string; rewards: InboxReward[]; readAt?: Date; claimedAt?: Date; createdAt: Date;
 }
-const rewardSchema = new Schema({ type: { type: String, enum: ["gold", "exp", "card"], required: true }, quantity: { type: Number, min: 1, required: true }, cardId: { type: Schema.Types.ObjectId, ref: "Card" } }, { _id: false });
+const rewardSchema = new Schema({ type: { type: String, enum: ["gold", "exp", "shards", "card"], required: true }, quantity: { type: Number, min: 1, required: true }, cardId: { type: Schema.Types.ObjectId, ref: "Card" } }, { _id: false });
 const schema = new Schema<INotification>({
   userId: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
   seasonId: { type: Schema.Types.ObjectId, ref: "Season" },

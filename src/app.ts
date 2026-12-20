@@ -1,13 +1,22 @@
 import cors from "cors";
 import express from "express";
+import mongoose from "mongoose";
 import { connectDatabase } from "./config/db.js";
 import { errorHandler } from "./middleware/errorHandler.js";
+import { createRateLimiter, securityHeaders } from "./middleware/rateLimit.js";
 import { adminRouter } from "./modules/admin/admin.routes.js";
 import { authRouter } from "./modules/auth/auth.routes.js";
 import { battlesRouter } from "./modules/battles/battles.routes.js";
 import { pvpRouter } from "./modules/pvp/pvp.routes.js";
+import { rankedRouter } from "./modules/ranked/ranked.routes.js";
+import { tournamentsRouter } from "./modules/tournaments/tournaments.routes.js";
+import { clubsRouter } from "./modules/clubs/clubs.routes.js";
+import { draftEventsRouter } from "./modules/draft-events/draftEvents.routes.js";
+import { collectionGoalsRouter } from "./modules/collection-goals/collectionGoals.routes.js";
+import { analyticsRouter } from "./modules/analytics/analytics.routes.js";
 import { botsRouter } from "./modules/bots/bots.routes.js";
 import { cardsRouter } from "./modules/cards/cards.routes.js";
+import { decksRouter } from "./modules/decks/decks.routes.js";
 import { dailyContractsRouter } from "./modules/daily-contracts/dailyContracts.routes.js";
 import { dialogueRouter } from "./modules/dialogue/dialogue.routes.js";
 import { economyRouter } from "./modules/economy/economy.routes.js";
@@ -40,6 +49,7 @@ export function createApp() {
     ],
   };
 
+  app.use(securityHeaders);
   app.use(cors(corsOptions));
   app.use((req, res, next) => {
     if (req.method === "OPTIONS") {
@@ -68,8 +78,25 @@ export function createApp() {
   });
 
   app.get("/api/health", (_req, res) => {
-    res.json({ ok: true, service: "card-club-backend" });
+    const dbConnected = mongoose.connection.readyState === 1;
+    res.status(dbConnected ? 200 : 503).json({
+      ok: dbConnected,
+      service: "card-club-backend",
+      dbConnected,
+    });
   });
+
+  const authLimiter = createRateLimiter({
+    windowMs: 10 * 60_000,
+    max: 40,
+    message: "Too many authentication attempts. Please wait a few minutes.",
+  });
+  const apiLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 240,
+    message: "Rate limit exceeded. Slow down slightly.",
+  });
+  app.use("/api", apiLimiter);
 
   // Ensure MongoDB is connected in serverless environments (e.g. Vercel)
   app.use(async (_req, _res, next) => {
@@ -82,16 +109,23 @@ export function createApp() {
   });
 
   app.use("/api/media", mediaRouter);
-  app.use("/api/auth", authRouter);
+  app.use("/api/auth", authLimiter, authRouter);
   app.use("/api/users", usersRouter);
   app.use("/api/economy", economyRouter);
   app.use("/api/inbox", inboxRouter);
   app.use("/api/cards", cardsRouter);
+  app.use("/api/decks", decksRouter);
   app.use("/api/inventory", inventoryRouter);
   app.use("/api/marketplace", marketplaceRouter);
   app.use("/api/bots", botsRouter);
   app.use("/api/battles", battlesRouter);
   app.use("/api/pvp", pvpRouter);
+  app.use("/api/ranked", rankedRouter);
+  app.use("/api/tournaments", tournamentsRouter);
+  app.use("/api/clubs", clubsRouter);
+  app.use("/api/draft-events", draftEventsRouter);
+  app.use("/api/collection-goals", collectionGoalsRouter);
+  app.use("/api/analytics", analyticsRouter);
   app.use("/api/stories", storiesRouter);
   app.use("/api/street-siege", streetSiegeRouter);
   app.use("/api/gang", gangRouter);
