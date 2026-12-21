@@ -25,6 +25,7 @@ import {
   computeCardHp,
   formatCard,
   getCardUpgradeBonuses,
+  getRarityStatCap,
   ICard,
 } from "../cards/card.model.js";
 import { EconomyTransactionModel } from "../economy/transaction.model.js";
@@ -1039,8 +1040,18 @@ router.post(
         p2CardId,
         effectiveAttribute
       );
-      const p1Base = Math.min(99, p1Card.attributes[effectiveAttribute] + p1StarBonus + p1SynBonus);
-      const p2Base = Math.min(99, p2Card.attributes[effectiveAttribute] + p2StarBonus + p2SynBonus);
+      const p1Cap = getRarityStatCap(p1Card.rarity);
+      const p2Cap = getRarityStatCap(p2Card.rarity);
+      const p1Upgraded = Math.max(
+        p1Card.attributes[effectiveAttribute],
+        Math.min(p1Cap, p1Card.attributes[effectiveAttribute] + p1StarBonus)
+      );
+      const p2Upgraded = Math.max(
+        p2Card.attributes[effectiveAttribute],
+        Math.min(p2Cap, p2Card.attributes[effectiveAttribute] + p2StarBonus)
+      );
+      const p1Base = Math.min(99, p1Upgraded + p1SynBonus);
+      const p2Base = Math.min(99, p2Upgraded + p2SynBonus);
 
       const p1Type: CardType = p1Card.cardType ?? "UNCLASSIFIED";
       const p2Type: CardType = p2Card.cardType ?? "UNCLASSIFIED";

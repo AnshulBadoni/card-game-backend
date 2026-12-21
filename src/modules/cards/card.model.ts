@@ -29,6 +29,7 @@ export interface ICard extends Document {
     pop: number;
   };
   portraitUrl: string;
+  levelPortraits?: { level: number; imageUrl: string }[];
   winVideoUrl?: string;
   loseVideoUrl?: string;
   winVideoUrls?: string[];
@@ -85,6 +86,15 @@ const cardSchema = new Schema<ICard>(
       pop: { type: Number, default: 80, min: 1, max: 100 },
     },
     portraitUrl: { type: String, default: "" },
+    levelPortraits: {
+      type: [
+        {
+          level: { type: Number, required: true, min: 2 },
+          imageUrl: { type: String, required: true },
+        },
+      ],
+      default: [],
+    },
     winVideoUrl: { type: String, default: "" },
     loseVideoUrl: { type: String, default: "" },
     winVideoUrls: { type: [String], default: [] },
@@ -116,21 +126,40 @@ export function computeCardHp(overall: number): number {
   return 2;
 }
 
+export const RARITY_STAT_CAP: Record<Rarity, number> = {
+  Common: 82,
+  Rare: 88,
+  Epic: 94,
+  Legendary: 99,
+};
+
+export const MAX_UPGRADE_STAT_BONUS = 12;
+
+export function getRarityStatCap(rarity?: string): number {
+  if (rarity === "Common") return RARITY_STAT_CAP.Common;
+  if (rarity === "Rare") return RARITY_STAT_CAP.Rare;
+  if (rarity === "Epic") return RARITY_STAT_CAP.Epic;
+  return RARITY_STAT_CAP.Legendary;
+}
+
 export function getCardUpgradeBonuses(stars = 1, cardLevel = 1) {
   const s = Math.max(1, stars);
   const lv = Math.max(1, cardLevel);
   return {
-    statBonus: (s - 1) * 2 + (lv - 1) * 2,
-    hpBonus: (s - 1) + (lv - 1),
+    statBonus: Math.min(MAX_UPGRADE_STAT_BONUS, (s - 1) * 2 + (lv - 1) * 2),
+    hpBonus: Math.min(6, (s - 1) + (lv - 1)),
   };
 }
 
 export function applyCardUpgradeBonuses<
   T extends {
+    rarity?: string;
     overall: number;
     hp: number;
     hearts: number;
     maxHearts: number;
+    portraitUrl?: string;
+    levelPortraits?: { level: number; imageUrl: string }[];
     attributes: {
       face: number;
       ass: number;
@@ -142,11 +171,22 @@ export function applyCardUpgradeBonuses<
   }
 >(formatted: T, stars = 1, cardLevel = 1): T {
   const { statBonus, hpBonus } = getCardUpgradeBonuses(stars, cardLevel);
-  if (statBonus === 0 && hpBonus === 0) return formatted;
-  const bump = (v: number) => Math.min(99, v + statBonus);
+  let resolvedPortrait = formatted.portraitUrl;
+  if (formatted.levelPortraits?.length && cardLevel > 1) {
+    const match = [...formatted.levelPortraits]
+      .filter((lp) => lp.imageUrl && lp.level <= cardLevel)
+      .sort((a, b) => b.level - a.level)[0];
+    if (match) resolvedPortrait = match.imageUrl;
+  }
+  if (statBonus === 0 && hpBonus === 0 && resolvedPortrait === formatted.portraitUrl) {
+    return formatted;
+  }
+  const cap = getRarityStatCap(formatted.rarity);
+  const bump = (v: number) => Math.max(v, Math.min(cap, v + statBonus));
   return {
     ...formatted,
-    overall: Math.min(99, formatted.overall + statBonus),
+    ...(resolvedPortrait !== undefined ? { portraitUrl: resolvedPortrait } : {}),
+    overall: Math.max(formatted.overall, Math.min(cap, formatted.overall + statBonus)),
     hp: formatted.hp + hpBonus,
     hearts: formatted.hearts + hpBonus,
     maxHearts: formatted.maxHearts + hpBonus,
@@ -193,6 +233,10 @@ export function formatCard(card: ICard) {
       pop: card.attributes.pop ?? 80,
     },
     portraitUrl: card.portraitUrl,
+    levelPortraits: (card.levelPortraits ?? []).map((lp) => ({
+      level: lp.level,
+      imageUrl: lp.imageUrl,
+    })),
     winVideoUrl: card.winVideoUrl ?? "",
     loseVideoUrl: card.loseVideoUrl ?? "",
     winVideoUrls:

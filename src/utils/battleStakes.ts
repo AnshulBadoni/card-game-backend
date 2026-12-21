@@ -14,7 +14,21 @@ export const STAKE_TIERS: StakeTier[] = [
   { amount: 2500, payout: 3750, minLevel: 15, label: "2500G → 3750G" },
 ];
 
-export function resolveStakeTier(amount: number | undefined, playerLevel: number): StakeTier {
+export function getBotMaxStakeCoins(bot?: { difficulty?: string; maxStakeCoins?: number } | null): number {
+  if (!bot) return 200;
+  if (bot.maxStakeCoins && bot.maxStakeCoins > 0) return bot.maxStakeCoins;
+  const diff = String(bot.difficulty ?? "rookie").toLowerCase();
+  if (["boss", "elite", "master", "legendary"].includes(diff)) return 2500;
+  if (["pro", "advanced", "expert", "professional", "super-expert"].includes(diff)) return 1000;
+  if (["intermediate", "amateur", "semi-pro"].includes(diff)) return 500;
+  return 200;
+}
+
+export function resolveStakeTier(
+  amount: number | undefined,
+  playerLevel: number,
+  botMaxStake?: number
+): StakeTier {
   const target = Math.max(0, Number(amount ?? 0));
   const tier = STAKE_TIERS.find((t) => t.amount === target);
   if (!tier) {
@@ -22,6 +36,11 @@ export function resolveStakeTier(amount: number | undefined, playerLevel: number
   }
   if (playerLevel < tier.minLevel) {
     throw new Error(`Stake of ${tier.amount}G unlocks at Account Level ${tier.minLevel}.`);
+  }
+  if (typeof botMaxStake === "number" && tier.amount > botMaxStake) {
+    throw new Error(
+      `This opponent only accepts stakes up to ${botMaxStake}G. Challenge a higher-tier bot for ${tier.amount}G.`
+    );
   }
   return tier;
 }

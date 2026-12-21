@@ -11,6 +11,7 @@ export interface IInventoryItem extends Document {
     fromLevel: number;
     toLevel: number;
     goldCost: number;
+    shardCost?: number;
     upgradedAt: Date;
   }[];
   acquiredAt: Date;
@@ -30,6 +31,7 @@ const inventorySchema = new Schema<IInventoryItem>(
           fromLevel: { type: Number, required: true },
           toLevel: { type: Number, required: true },
           goldCost: { type: Number, required: true },
+          shardCost: { type: Number, default: 0 },
           upgradedAt: { type: Date, default: Date.now },
         },
       ],

@@ -8,7 +8,7 @@ import { applyCardUpgradeBonuses, formatCard, ICard } from "../cards/card.model.
 import { sanitizeUser, UserModel } from "../users/user.model.js";
 import {
   computeLevelWithConfig,
-  getCardUpgradeCost,
+  getCardUpgradeShardCost,
   getMaxCardLevelForAccount,
   getProgressionConfig,
 } from "../progression/progression.service.js";
@@ -54,7 +54,7 @@ router.get("/", requireAuth, async (req: AuthedRequest, res, next) => {
             maxCardLevel,
             nextUpgradeCost:
               cardLevel < maxCardLevel
-                ? getCardUpgradeCost(cardLevel + 1, progCfg.cardUpgrades)
+                ? getCardUpgradeShardCost(cardLevel + 1, progCfg.cardUpgrades)
                 : null,
             unlockedSceneIds: item.unlockedSceneIds ?? [],
           },

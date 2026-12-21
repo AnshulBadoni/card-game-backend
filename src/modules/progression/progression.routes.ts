@@ -17,7 +17,7 @@ import {
 import {
   buildProgressionSummary,
   computeLevelWithConfig,
-  getCardUpgradeCost,
+  getCardUpgradeShardCost,
   getMaxCardLevelForAccount,
   getProgressionConfig,
   syncUserEnergyAndProgression,
@@ -117,6 +117,9 @@ const adminConfigSchema = z.object({
     baseCost: z.number().int().min(1).max(100000),
     costStep: z.number().int().min(0).max(100000),
     costOverrides: z.record(z.string(), z.number().int().min(0)).default({}),
+    shardBaseCost: z.number().int().min(1).max(10000).default(15),
+    shardCostStep: z.number().int().min(0).max(10000).default(15),
+    shardCostOverrides: z.record(z.string(), z.number().int().min(0)).default({}),
   }),
   scenes: z.array(
     z.object({
@@ -344,15 +347,15 @@ router.post(
         }
 
         const nextLevel = currentLevel + 1;
-        const goldCost = getCardUpgradeCost(nextLevel, config.cardUpgrades);
+        const shardCost = getCardUpgradeShardCost(nextLevel, config.cardUpgrades);
 
         const updatedUser = await UserModel.findOneAndUpdate(
-          { _id: userId, coins: { $gte: goldCost } },
-          { $inc: { coins: -goldCost } },
+          { _id: userId, shards: { $gte: shardCost } },
+          { $inc: { shards: -shardCost } },
           { new: true, session: session ?? undefined }
         );
         if (!updatedUser) {
-          throw new AppError(`Insufficient Gold (${goldCost}G required)`, 400);
+          throw new AppError(`Insufficient Shards (${shardCost} Shards required)`, 400);
         }
 
         const existingUnlocked = new Set(inv.unlockedSceneIds ?? []);
@@ -377,7 +380,8 @@ router.post(
               upgradeHistory: {
                 fromLevel: currentLevel,
                 toLevel: nextLevel,
-                goldCost,
+                goldCost: 0,
+                shardCost,
                 upgradedAt: new Date(),
               },
             },
@@ -394,10 +398,10 @@ router.post(
             {
               userId: updatedUser._id,
               type: "card_upgrade",
-              amount: -goldCost,
+              amount: 0,
               balanceAfter: updatedUser.coins,
               cardName: card?.name ?? "Character Card",
-              description: `Upgraded ${card?.name ?? "Card"} to Lv.${nextLevel}`,
+              description: `Upgraded ${card?.name ?? "Card"} to Lv.${nextLevel} (-${shardCost} Shards)`,
               referenceId: cardId,
             },
           ],
@@ -406,7 +410,7 @@ router.post(
 
         const nextUpgradeCost =
           nextLevel < maxCardLevel
-            ? getCardUpgradeCost(nextLevel + 1, config.cardUpgrades)
+            ? getCardUpgradeShardCost(nextLevel + 1, config.cardUpgrades)
             : null;
 
         const summary = buildProgressionSummary(updatedUser, config, nextRegenInSeconds);
@@ -415,7 +419,8 @@ router.post(
           cardId,
           cardLevel: nextLevel,
           maxCardLevel,
-          goldSpent: goldCost,
+          goldSpent: 0,
+          shardSpent: shardCost,
           nextUpgradeCost,
           unlockedSceneIds: updatedInv.unlockedSceneIds ?? [],
           newlyUnlockedScenes,
@@ -511,10 +516,16 @@ router.get("/admin/config", requireAuth, requireAdmin, async (_req, res, next) =
         ...raw,
         cardUpgrades: {
           ...raw.cardUpgrades,
+          shardBaseCost: raw.cardUpgrades?.shardBaseCost ?? 15,
+          shardCostStep: raw.cardUpgrades?.shardCostStep ?? 15,
           costOverrides:
             config.cardUpgrades.costOverrides instanceof Map
               ? Object.fromEntries(config.cardUpgrades.costOverrides.entries())
               : raw.cardUpgrades?.costOverrides ?? {},
+          shardCostOverrides:
+            config.cardUpgrades.shardCostOverrides instanceof Map
+              ? Object.fromEntries(config.cardUpgrades.shardCostOverrides.entries())
+              : raw.cardUpgrades?.shardCostOverrides ?? {},
         },
       },
     });
@@ -568,6 +579,9 @@ router.put(
               baseCost: body.cardUpgrades.baseCost,
               costStep: body.cardUpgrades.costStep,
               costOverrides: body.cardUpgrades.costOverrides,
+              shardBaseCost: body.cardUpgrades.shardBaseCost,
+              shardCostStep: body.cardUpgrades.shardCostStep,
+              shardCostOverrides: body.cardUpgrades.shardCostOverrides,
             },
             scenes: body.scenes,
           },
@@ -581,10 +595,16 @@ router.put(
           ...raw,
           cardUpgrades: {
             ...raw.cardUpgrades,
+            shardBaseCost: raw.cardUpgrades?.shardBaseCost ?? 15,
+            shardCostStep: raw.cardUpgrades?.shardCostStep ?? 15,
             costOverrides:
               updated.cardUpgrades.costOverrides instanceof Map
                 ? Object.fromEntries(updated.cardUpgrades.costOverrides.entries())
                 : raw.cardUpgrades?.costOverrides ?? {},
+            shardCostOverrides:
+              updated.cardUpgrades.shardCostOverrides instanceof Map
+                ? Object.fromEntries(updated.cardUpgrades.shardCostOverrides.entries())
+                : raw.cardUpgrades?.shardCostOverrides ?? {},
           },
         },
       });

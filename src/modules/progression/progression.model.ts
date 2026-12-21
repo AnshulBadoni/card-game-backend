@@ -157,6 +157,9 @@ export interface IProgressionConfig extends Document {
     baseCost: number;
     costStep: number;
     costOverrides: Map<string, number>;
+    shardBaseCost?: number;
+    shardCostStep?: number;
+    shardCostOverrides?: Map<string, number>;
   };
   scenes: ICharacterSceneConfig[];
   deckRules?: IDeckRulesConfig;
@@ -277,6 +280,9 @@ const progressionConfigSchema = new Schema<IProgressionConfig>(
       baseCost: { type: Number, default: 100, min: 1 },
       costStep: { type: Number, default: 75, min: 0 },
       costOverrides: { type: Map, of: Number, default: () => new Map() },
+      shardBaseCost: { type: Number, default: 15, min: 1 },
+      shardCostStep: { type: Number, default: 15, min: 0 },
+      shardCostOverrides: { type: Map, of: Number, default: () => new Map() },
     },
     scenes: {
       type: [

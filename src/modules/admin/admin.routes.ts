@@ -68,6 +68,15 @@ const cardSchema = z.object({
     pop: z.coerce.number().int().min(1).max(100).default(80),
   }),
   portraitUrl: z.string().default(""),
+  levelPortraits: z
+    .array(
+      z.object({
+        level: z.coerce.number().int().min(2).max(20),
+        imageUrl: z.string().trim().min(1),
+      })
+    )
+    .optional()
+    .default([]),
   winVideoUrl: z.string().optional().default(""),
   loseVideoUrl: z.string().optional().default(""),
   winVideoUrls: z.array(z.string()).optional().default([]),
@@ -550,6 +559,7 @@ const botSchema = z.object({
   deckCardIds: z.array(z.string()).default([]),
   rewardCoins: z.number().int().min(10),
   rewardExp: z.number().int().min(10),
+  maxStakeCoins: z.coerce.number().int().min(0).optional().default(0),
   dialogue: z.object({
     intro: z.string().min(1),
     onWin: z.string().min(1),

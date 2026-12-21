@@ -20,6 +20,7 @@ export interface IBot extends Document {
   deckCardIds: mongoose.Types.ObjectId[];
   rewardCoins: number;
   rewardExp: number;
+  maxStakeCoins?: number;
   dialogue: {
     intro: string;
     onWin: string;
@@ -54,6 +55,7 @@ const botSchema = new Schema<IBot>(
     deckCardIds: [{ type: Schema.Types.ObjectId, ref: "Card" }],
     rewardCoins: { type: Number, default: 75, min: 10 },
     rewardExp: { type: Number, default: 50, min: 10 },
+    maxStakeCoins: { type: Number, default: 0, min: 0 },
     dialogue: {
       intro: { type: String, default: "Show me what your deck can do." },
       onWin: { type: String, default: "Better luck next time, challenger." },
@@ -82,6 +84,7 @@ export function formatBot(bot: IBot) {
     deckCardIds: bot.deckCardIds.map((id) => id.toString()),
     rewardCoins: bot.rewardCoins,
     rewardExp: bot.rewardExp,
+    maxStakeCoins: bot.maxStakeCoins ?? 0,
     dialogue: bot.dialogue,
     winVideoUrl: bot.winVideoUrl ?? "",
     loseVideoUrl: bot.loseVideoUrl ?? "",

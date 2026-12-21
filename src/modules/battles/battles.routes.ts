@@ -15,7 +15,7 @@ import {
   evaluateDeckSynergies,
   getCardAttributeSynergyBonus,
 } from "../../utils/synergyEngine.js";
-import { resolveStakeTier } from "../../utils/battleStakes.js";
+import { getBotMaxStakeCoins, resolveStakeTier } from "../../utils/battleStakes.js";
 import type { RoundModifier } from "../../utils/typeBattleMechanics.js";
 import type { CardType } from "../../utils/typeClassifier.js";
 import { BattleAttribute, BotModel, formatBot, IBot } from "../bots/bot.model.js";
@@ -23,6 +23,7 @@ import {
   CardModel,
   computeCardHp,
   getCardUpgradeBonuses,
+  getRarityStatCap,
   formatCard,
   ICard,
 } from "../cards/card.model.js";
@@ -374,7 +375,7 @@ router.post(
       if (!offlinePractice && stakeCoins > 0) {
         let tier;
         try {
-          tier = resolveStakeTier(stakeCoins, playerLevel);
+          tier = resolveStakeTier(stakeCoins, playerLevel, getBotMaxStakeCoins(bot));
         } catch (err) {
           throw new AppError(err instanceof Error ? err.message : "Invalid stake", 400);
         }
@@ -626,7 +627,12 @@ router.post(
         playerCardId,
         effectiveAttribute
       );
-      const playerVal = Math.min(99, playerCard.attributes[effectiveAttribute] + starBonus + playerSynBonus);
+      const playerCap = getRarityStatCap(playerCard.rarity);
+      const cappedPlayerAttr = Math.max(
+        playerCard.attributes[effectiveAttribute],
+        Math.min(playerCap, playerCard.attributes[effectiveAttribute] + starBonus)
+      );
+      const playerVal = Math.min(99, cappedPlayerAttr + playerSynBonus);
       let aiCard: ICard;
       if (battle.turnOwner === "ai" && battle.pendingAiMove) {
         aiCard =

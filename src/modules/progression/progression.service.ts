@@ -140,6 +140,9 @@ export const DEFAULT_PROGRESSION_CONFIG = {
     baseCost: 100,
     costStep: 75,
     costOverrides: new Map<string, number>(),
+    shardBaseCost: 15,
+    shardCostStep: 15,
+    shardCostOverrides: new Map<string, number>(),
   },
   scenes: [],
 };
@@ -304,6 +307,28 @@ export function getCardUpgradeCost(
     return override;
   }
   return Math.max(1, Math.round(cfg.baseCost + Math.max(0, nextCardLevel - 2) * cfg.costStep));
+}
+
+/** Returns the shard cost required to upgrade a card to `nextCardLevel`. */
+export function getCardUpgradeShardCost(
+  nextCardLevel: number,
+  cfg: {
+    shardBaseCost?: number;
+    shardCostStep?: number;
+    shardCostOverrides?: Map<string, number> | Record<string, number>;
+  }
+): number {
+  const key = String(nextCardLevel);
+  const override =
+    cfg.shardCostOverrides instanceof Map
+      ? cfg.shardCostOverrides.get(key)
+      : cfg.shardCostOverrides?.[key];
+  if (typeof override === "number" && override >= 0) {
+    return override;
+  }
+  const base = cfg.shardBaseCost ?? 15;
+  const step = cfg.shardCostStep ?? 15;
+  return Math.max(1, Math.round(base + Math.max(0, nextCardLevel - 2) * step));
 }
 
 export function getBotRequiredRank(
