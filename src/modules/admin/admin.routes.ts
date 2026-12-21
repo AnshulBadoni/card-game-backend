@@ -1,5 +1,6 @@
 import express, { Router } from "express";
 import { z } from "zod";
+import { env } from "../../config/env.js";
 import { requireAdmin, requireAuth } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
 import { AppError } from "../../utils/errors.js";
@@ -1362,6 +1363,125 @@ router.delete("/assets/b2", validateBody(deleteB2FileSchema), async (req, res, n
     const { fileName, fileId } = req.body as z.infer<typeof deleteB2FileSchema>;
     await deleteBackblazeFileVersion(fileName, fileId);
     res.json({ deleted: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ── TPDB Proxy (keeps TPDB API key & requests on the backend) ──
+const TPDB_BASE_URL = "https://api.theporndb.net";
+
+function resolveTpdbToken(req: express.Request): string {
+  const headerToken = typeof req.headers["x-tpdb-token"] === "string"
+    ? req.headers["x-tpdb-token"].trim()
+    : "";
+  return env.tpdbApiKey.trim() || headerToken;
+}
+
+async function proxyTpdbRequest(
+  token: string,
+  path: string,
+  method: "GET" | "POST" = "GET",
+  body?: unknown
+) {
+  if (!token) {
+    throw new AppError(
+      "TPDB_API_KEY is not configured on the backend (and no fallback token was provided).",
+      400
+    );
+  }
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const init: RequestInit = {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
+    },
+    ...(method === "POST" && body !== undefined
+      ? { body: typeof body === "string" ? body : JSON.stringify(body) }
+      : {}),
+  };
+  const resp = await fetch(`${TPDB_BASE_URL}${normalizedPath}`, init);
+  const text = await resp.text();
+  let data: unknown = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = text;
+  }
+  return { status: resp.status, ok: resp.ok, statusText: resp.statusText, data };
+}
+
+router.get("/tpdb/status", (_req, res) => {
+  res.json({ configured: Boolean(env.tpdbApiKey.trim()) });
+});
+
+router.get("/tpdb/performers", async (req, res, next) => {
+  try {
+    const q = String(req.query.q ?? "").trim();
+    if (!q) throw new AppError("Search query 'q' is required", 400);
+    const perPage = Math.min(50, Math.max(1, Number(req.query.per_page ?? 10) || 10));
+    const result = await proxyTpdbRequest(
+      resolveTpdbToken(req),
+      `/performers?q=${encodeURIComponent(q)}&per_page=${perPage}`
+    );
+    if (!result.ok) {
+      throw new AppError(`TPDB API returned ${result.status}`, result.status);
+    }
+    res.json(result.data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/tpdb/performers/:id", async (req, res, next) => {
+  try {
+    const id = encodeURIComponent(String(req.params.id ?? "").trim());
+    const result = await proxyTpdbRequest(resolveTpdbToken(req), `/performers/${id}`);
+    if (!result.ok) {
+      throw new AppError(`TPDB API returned ${result.status}`, result.status);
+    }
+    res.json(result.data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get("/tpdb/scenes", async (req, res, next) => {
+  try {
+    const q = String(req.query.q ?? "").trim();
+    if (!q) throw new AppError("Search query 'q' is required", 400);
+    const perPage = Math.min(50, Math.max(1, Number(req.query.per_page ?? 25) || 25));
+    const page = Math.max(1, Number(req.query.page ?? 1) || 1);
+    const result = await proxyTpdbRequest(
+      resolveTpdbToken(req),
+      `/scenes?q=${encodeURIComponent(q)}&per_page=${perPage}&page=${page}`
+    );
+    if (!result.ok) {
+      throw new AppError(`TPDB API returned ${result.status}`, result.status);
+    }
+    res.json(result.data);
+  } catch (err) {
+    next(err);
+  }
+});
+
+const tpdbProxySchema = z.object({
+  method: z.enum(["GET", "POST"]).default("GET"),
+  path: z.string().min(1),
+  body: z.unknown().optional(),
+});
+
+router.post("/tpdb/request", validateBody(tpdbProxySchema), async (req, res, next) => {
+  try {
+    const { method, path, body } = req.body as z.infer<typeof tpdbProxySchema>;
+    const trimmed = path.trim();
+    if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("://")) {
+      throw new AppError("Invalid TPDB relative path", 400);
+    }
+    const result = await proxyTpdbRequest(resolveTpdbToken(req), trimmed, method, body);
+    res.json(result);
   } catch (err) {
     next(err);
   }

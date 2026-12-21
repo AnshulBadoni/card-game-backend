@@ -16,4 +16,5 @@ export const env = {
   b2PublicBaseUrl: process.env.B2_PUBLIC_BASE_URL ?? "",
   mediaCdnUrl: (process.env.MEDIA_CDN_URL ?? "https://adult-card-media.anshulbadoni359.workers.dev").replace(/\/+$/, ""),
   mediaPurgeSecret: process.env.MEDIA_PURGE_SECRET ?? "",
+  tpdbApiKey: process.env.TPDB_API_KEY ?? process.env.TPDB_TOKEN ?? "",
 };
