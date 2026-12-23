@@ -47,6 +47,7 @@ export function createApp() {
       "x-file-name",
       "x-content-type",
       "x-file-content-type",
+      "x-tpdb-token",
     ],
   };
 

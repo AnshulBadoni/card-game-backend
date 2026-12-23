@@ -1394,7 +1394,13 @@ function resolveTpdbToken(req: express.Request): string {
   const headerToken = typeof req.headers["x-tpdb-token"] === "string"
     ? req.headers["x-tpdb-token"].trim()
     : "";
-  return env.tpdbApiKey.trim() || headerToken;
+  const serverKey = (
+    env.tpdbApiKey ||
+    process.env.TPDB_API_KEY ||
+    process.env.TPDB_TOKEN ||
+    ""
+  ).trim();
+  return serverKey || headerToken;
 }
 
 async function proxyTpdbRequest(

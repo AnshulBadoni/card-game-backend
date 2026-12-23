@@ -1,5 +1,12 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+
 dotenv.config();
+if (!process.env.TPDB_API_KEY && !process.env.MONGODB_URI) {
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  dotenv.config({ path: path.resolve(__dirname, "../../.env") });
+}
 
 export const env = {
   port: Number(process.env.PORT ?? 4000),
