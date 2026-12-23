@@ -16,6 +16,7 @@ import {
 } from "../progression/progression.service.js";
 import { AvatarModel, AvatarOwnershipModel } from "../users/avatar.model.js";
 import { CardPackModel, PackInventoryModel, packRarities } from "./pack.model.js";
+import { mintCardInstance } from "../exchange/exchange.service.js";
 
 const router = Router();
 
@@ -46,8 +47,8 @@ router.post("/packs/:id/buy", requireAuth, async (req: AuthedRequest, res, next)
     const { random, guaranteed } = packRarities(pack.tier);
     const allowedIds = pack.cardPoolIds?.length ? pack.cardPoolIds : undefined;
     const [randomCount, guaranteedCount] = await Promise.all([
-      CardModel.countDocuments({ active: true, rarity: random, ...(allowedIds ? { _id: { $in: allowedIds } } : {}) }),
-      CardModel.countDocuments({ active: true, rarity: guaranteed, ...(allowedIds ? { _id: { $in: allowedIds } } : {}) }),
+      CardModel.countDocuments({ active: true, limitedOnly: { $ne: true }, rarity: random, ...(allowedIds ? { _id: { $in: allowedIds } } : {}) }),
+      CardModel.countDocuments({ active: true, limitedOnly: { $ne: true }, rarity: guaranteed, ...(allowedIds ? { _id: { $in: allowedIds } } : {}) }),
     ]);
     const requiredRandom = random === guaranteed ? 4 : 3;
     if (randomCount < requiredRandom || guaranteedCount < 1) {
@@ -85,11 +86,11 @@ router.post("/packs/:id/open", requireAuth, async (req: AuthedRequest, res, next
     const { random, guaranteed } = packRarities(pack.tier);
     const allowedIds = pack.cardPoolIds?.length ? pack.cardPoolIds : undefined;
     const [randomPool, guaranteedPool, epicPityPool] = await Promise.all([
-      CardModel.find({ active: true, rarity: random, ...(allowedIds ? { _id: { $in: allowedIds } } : {}) }),
-      CardModel.find({ active: true, rarity: guaranteed, ...(allowedIds ? { _id: { $in: allowedIds } } : {}) }),
+      CardModel.find({ active: true, limitedOnly: { $ne: true }, rarity: random, ...(allowedIds ? { _id: { $in: allowedIds } } : {}) }),
+      CardModel.find({ active: true, limitedOnly: { $ne: true }, rarity: guaranteed, ...(allowedIds ? { _id: { $in: allowedIds } } : {}) }),
       (currentUser.packPityCounter ?? 0) + 1 >= PITY_THRESHOLD &&
       (guaranteed === "Common" || guaranteed === "Rare")
-        ? CardModel.find({ active: true, rarity: "Epic" })
+        ? CardModel.find({ active: true, limitedOnly: { $ne: true }, rarity: "Epic" })
         : Promise.resolve([]),
     ]);
     // Pick the guaranteed card first (upgraded to Epic if pity triggered), then draw three distinct cards excluding it.
@@ -158,6 +159,13 @@ router.post("/packs/:id/open", requireAuth, async (req: AuthedRequest, res, next
             { $inc: { quantity: 1 }, $setOnInsert: { stars: 1 } },
             { upsert: true, new: true, session: session ?? undefined }
           );
+          await mintCardInstance({
+            cardId: card._id,
+            ownerId: userId,
+            rarity: card.rarity,
+            acquisitionSource: "pack",
+            session,
+          });
           pulls.push({ card: formatCard(card), isNew: true, shardsGained: 0 });
         }
       }
@@ -219,6 +227,9 @@ router.post(
 
       const card = await CardModel.findOne({ _id: cardId, active: true });
       if (!card) throw new AppError("Card not found in market", 404);
+      if (card.limitedOnly) {
+        throw new AppError("This card is exclusive to Limited Edition releases.", 403);
+      }
 
       const [buyer, progCfg] = await Promise.all([
         UserModel.findById(userId),
@@ -252,6 +263,14 @@ router.post(
           { $inc: { quantity: 1 } },
           { upsert: true, new: true, session: session ?? undefined }
         );
+        await mintCardInstance({
+          cardId: card._id,
+          ownerId: userId,
+          rarity: card.rarity,
+          acquisitionSource: "market_npc",
+          acquisitionCost: card.price,
+          session,
+        });
 
         const [tx] = await EconomyTransactionModel.create(
           [

@@ -16,6 +16,12 @@ import {
   getCardAttributeSynergyBonus,
 } from "../../utils/synergyEngine.js";
 import { getBotMaxStakeCoins, resolveStakeTier } from "../../utils/battleStakes.js";
+import {
+  clampPower,
+  computePowerCharge,
+  DEFAULT_SPECIAL_ABILITIES_CONFIG,
+  resolveSpecialAbility,
+} from "../../utils/specialAbilityEngine.js";
 import type { RoundModifier } from "../../utils/typeBattleMechanics.js";
 import type { CardType } from "../../utils/typeClassifier.js";
 import { BattleAttribute, BotModel, formatBot, IBot } from "../bots/bot.model.js";
@@ -78,6 +84,7 @@ const playRoundSchema = z.object({
   playerCardId: z.string().min(1),
   attribute: z.enum(["face", "ass", "kink", "breasts", "nasty", "pop"]),
   useAbility: z.boolean().optional().default(false),
+  activateSpecial: z.boolean().optional().default(false),
   doubleDown: z.boolean().optional().default(false),
 });
 
@@ -524,6 +531,7 @@ router.post(
         playerCardId,
         attribute: requestedAttribute,
         useAbility = false,
+        activateSpecial = false,
         doubleDown = false,
       } = req.body as z.infer<typeof playRoundSchema>;
 
@@ -632,7 +640,10 @@ router.post(
         playerCard.attributes[effectiveAttribute],
         Math.min(playerCap, playerCard.attributes[effectiveAttribute] + starBonus)
       );
-      const playerVal = Math.min(99, cappedPlayerAttr + playerSynBonus);
+      const playerVal = Math.max(
+        1,
+        Math.min(99, cappedPlayerAttr + playerSynBonus - (battle.playerStatDisruption ?? 0))
+      );
       let aiCard: ICard;
       if (battle.turnOwner === "ai" && battle.pendingAiMove) {
         aiCard =
@@ -648,7 +659,10 @@ router.post(
         aiCardIdStr,
         effectiveAttribute
       );
-      const rawAiVal = Math.min(99, aiCard.attributes[effectiveAttribute] + aiSynBonus);
+      const rawAiVal = Math.max(
+        1,
+        Math.min(99, aiCard.attributes[effectiveAttribute] + aiSynBonus - (battle.aiStatDisruption ?? 0))
+      );
 
       const playerType: CardType = playerCard.cardType ?? "UNCLASSIFIED";
       const aiType: CardType = aiCard.cardType ?? "UNCLASSIFIED";
@@ -713,17 +727,107 @@ router.post(
         }
       }
 
+      const progCfgForAbilities = await getProgressionConfig();
+      const specialGlobalCfg =
+        progCfgForAbilities.specialAbilities ?? DEFAULT_SPECIAL_ABILITIES_CONFIG;
+      const playerSpecialCooldowns = { ...(battle.playerSpecialCooldowns ?? {}) };
+      const aiSpecialCooldowns = { ...(battle.aiSpecialCooldowns ?? {}) };
+
+      const playerSpecialResult = activateSpecial
+        ? resolveSpecialAbility({
+            ability: playerCard.specialAbility,
+            globalCfg: specialGlobalCfg,
+            currentPower: battle.playerPower ?? 0,
+            casterHp: playerCardHp[playerCardId] ?? 1,
+            currentRound: battle.currentRound,
+            cooldownUntilRound: playerSpecialCooldowns[playerCardId] ?? 0,
+          })
+        : null;
+      if (activateSpecial && playerSpecialResult && !playerSpecialResult.activated) {
+        throw new AppError(
+          playerSpecialResult.reason ?? "Special power is not ready",
+          400
+        );
+      }
+
+      const aiCurrentPower = battle.aiPower ?? 0;
+      const aiCanActivateSpecial =
+        specialGlobalCfg.enabled &&
+        bot.difficulty !== "rookie" &&
+        Boolean(aiCard.specialAbility?.enabled) &&
+        aiCurrentPower >= (aiCard.specialAbility?.powerRequired ?? 100) &&
+        (aiSpecialCooldowns[aiCardIdStr] ?? 0) <= battle.currentRound;
+      const aiSpecialResult = aiCanActivateSpecial
+        ? resolveSpecialAbility({
+            ability: aiCard.specialAbility,
+            globalCfg: specialGlobalCfg,
+            currentPower: aiCurrentPower,
+            casterHp: aiCardHp[aiCardIdStr] ?? 1,
+            currentRound: battle.currentRound,
+            cooldownUntilRound: aiSpecialCooldowns[aiCardIdStr] ?? 0,
+          })
+        : null;
+
+      if (playerSpecialResult?.activated) {
+        playerSpecialCooldowns[playerCardId] = playerSpecialResult.nextCooldownUntilRound;
+      }
+      if (aiSpecialResult?.activated) {
+        aiSpecialCooldowns[aiCardIdStr] = aiSpecialResult.nextCooldownUntilRound;
+      }
+
       const diff = Math.abs(finalPlayerVal - finalAiVal);
       const rawDamage = roundWinner === "draw" ? 0 : computeStrikeDamage(diff);
+      const playerBypassPct = playerSpecialResult?.activated
+        ? playerSpecialResult.shieldBypassPct
+        : 0;
+      const aiBypassPct = aiSpecialResult?.activated
+        ? aiSpecialResult.shieldBypassPct
+        : 0;
+      const applyShieldedDamage = (dmg: number, defenderType: CardType, bypassPct: number) => {
+        const reduced = applyTypeDamageReduction(dmg, defenderType);
+        if (bypassPct <= 0 || reduced >= dmg) return reduced;
+        return Math.round(reduced + ((dmg - reduced) * bypassPct) / 100);
+      };
       const baseDamage =
         roundWinner === "player"
-          ? applyTypeDamageReduction(rawDamage, aiType)
+          ? applyShieldedDamage(rawDamage, aiType, playerBypassPct)
           : roundWinner === "ai"
-          ? applyTypeDamageReduction(rawDamage, playerType)
+          ? applyShieldedDamage(rawDamage, playerType, aiBypassPct)
           : 0;
       const damage =
         (activeModifier === "double_damage" ? baseDamage * 2 : baseDamage) *
         (doubleDown ? 2 : 1);
+
+      const playerSpecialDamage = playerSpecialResult?.activated
+        ? playerSpecialResult.bonusDamage
+        : 0;
+      const aiSpecialDamage = aiSpecialResult?.activated
+        ? aiSpecialResult.bonusDamage
+        : 0;
+
+      const nextPlayerStatDisruption = aiSpecialResult?.activated
+        ? aiSpecialResult.statDisruption
+        : 0;
+      const nextAiStatDisruption = playerSpecialResult?.activated
+        ? playerSpecialResult.statDisruption
+        : 0;
+
+      const nextPlayerPower = clampPower(
+        (playerSpecialResult?.activated ? 0 : battle.playerPower ?? 0) +
+          computePowerCharge(
+            roundWinner === "player" ? "win" : roundWinner === "ai" ? "loss" : "draw",
+            diff,
+            specialGlobalCfg
+          )
+      );
+      const nextAiPower = clampPower(
+        (aiSpecialResult?.activated ? 0 : battle.aiPower ?? 0) +
+          computePowerCharge(
+            roundWinner === "ai" ? "win" : roundWinner === "player" ? "loss" : "draw",
+            diff,
+            specialGlobalCfg
+          )
+      );
 
       const nextPlayerDebuffUntilRound = clash.applyDebuffToPlayer
         ? battle.currentRound + TYPE_ABILITY_CONFIG.typeAdvantageDebuffRounds
@@ -741,6 +845,16 @@ router.post(
         const nextHp = Math.max(0, (playerCardHp[playerCardId] ?? 0) - damage);
         playerCardHp[playerCardId] = nextHp;
         if (nextHp === 0) destroyedCardName = playerCard.name;
+      }
+      if (playerSpecialDamage > 0) {
+        const nextHp = Math.max(0, (aiCardHp[aiCardIdStr] ?? 0) - playerSpecialDamage);
+        aiCardHp[aiCardIdStr] = nextHp;
+        if (nextHp === 0) destroyedCardName = aiCard.name;
+      }
+      if (aiSpecialDamage > 0) {
+        const nextHp = Math.max(0, (playerCardHp[playerCardId] ?? 0) - aiSpecialDamage);
+        playerCardHp[playerCardId] = nextHp;
+        if (nextHp === 0 && !destroyedCardName) destroyedCardName = playerCard.name;
       }
 
       // Apply 2-turn cooldown (cannot be used for next 2 rounds)
@@ -922,6 +1036,15 @@ router.post(
         aiType,
         playerAbilityUsed: clash.playerAbilityUsed,
         aiAbilityUsed: clash.aiAbilityUsed,
+        specialDamage: playerSpecialDamage,
+        playerSpecialUsed: playerSpecialResult?.activated
+          ? playerSpecialResult.abilityName ?? null
+          : null,
+        aiSpecialUsed: aiSpecialResult?.activated
+          ? aiSpecialResult.abilityName ?? null
+          : null,
+        playerSpecialCrit: Boolean(playerSpecialResult?.isCrit),
+        aiSpecialCrit: Boolean(aiSpecialResult?.isCrit),
         typeAdvantage: clash.playerHasAdvantage
           ? ("player" as const)
           : clash.aiHasAdvantage
@@ -954,6 +1077,12 @@ router.post(
                 aiCooldowns,
                 playerAbilityCooldowns,
                 aiAbilityCooldowns,
+                playerPower: nextPlayerPower,
+                aiPower: nextAiPower,
+                playerSpecialCooldowns,
+                aiSpecialCooldowns,
+                playerStatDisruption: nextPlayerStatDisruption,
+                aiStatDisruption: nextAiStatDisruption,
                 playerDebuffUntilRound: nextPlayerDebuffUntilRound,
                 aiDebuffUntilRound: nextAiDebuffUntilRound,
                 playerDoubleDownUsed: Boolean(battle.playerDoubleDownUsed || doubleDown),
@@ -1347,6 +1476,10 @@ router.post(
           aiCardHp,
           playerCooldowns,
           playerAbilityCooldowns,
+          playerPower: nextPlayerPower,
+          aiPower: nextAiPower,
+          playerSpecialCooldowns,
+          specialAbilitiesEnabled: specialGlobalCfg.enabled,
           playerDebuffUntilRound: nextPlayerDebuffUntilRound,
           aiDebuffUntilRound: nextAiDebuffUntilRound,
           playerDoubleDownUsed: Boolean(updatedBattle.playerDoubleDownUsed),

@@ -132,6 +132,17 @@ const adminConfigSchema = z.object({
       enabled: z.boolean(),
     })
   ),
+  specialAbilities: z
+    .object({
+      enabled: z.boolean().default(true),
+      chargeOnWin: z.number().int().min(0).max(100).default(35),
+      chargeOnLoss: z.number().int().min(0).max(100).default(20),
+      chargeOnDraw: z.number().int().min(0).max(100).default(15),
+      chargeOnBigDiffBonus: z.number().int().min(0).max(100).default(15),
+      bigDiffThreshold: z.number().int().min(1).max(99).default(10),
+      maxBonusDamage: z.number().int().min(1).max(15).default(6),
+    })
+    .optional(),
 });
 
 router.get("/summary", requireAuth, async (req: AuthedRequest, res, next) => {
@@ -584,6 +595,7 @@ router.put(
               shardCostOverrides: body.cardUpgrades.shardCostOverrides,
             },
             scenes: body.scenes,
+            ...(body.specialAbilities ? { specialAbilities: body.specialAbilities } : {}),
           },
         },
         { new: true, upsert: true }

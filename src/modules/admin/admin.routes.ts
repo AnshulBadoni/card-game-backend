@@ -48,6 +48,7 @@ const cardSchema = z.object({
   year: z.coerce.number().int().min(1970).max(2035),
   countryCode: z.string().min(2).max(4),
   rarity: z.enum(["Common", "Rare", "Epic", "Legendary"]),
+  limitedOnly: z.boolean().optional().default(false),
   cardType: z
     .enum(["MILF", "BRAT", "SLUT", "CUMSLUT", "UNCLASSIFIED"])
     .optional(),
@@ -94,6 +95,24 @@ const cardSchema = z.object({
       tattoos: z.string().optional(),
       piercings: z.string().optional(),
       traits: z.array(z.string()).optional(),
+    })
+    .optional(),
+  specialAbility: z
+    .object({
+      enabled: z.boolean().default(false),
+      name: z.string().max(60).default(""),
+      description: z.string().max(240).default(""),
+      category: z
+        .enum(["power_strike", "critical_strike", "stat_disruption", "comeback", "shield_breaker"])
+        .default("power_strike"),
+      powerRequired: z.coerce.number().int().min(50).max(100).default(100),
+      bonusDamage: z.coerce.number().int().min(0).max(10).default(2),
+      critChancePct: z.coerce.number().int().min(0).max(100).optional(),
+      critMultiplier: z.coerce.number().min(1).max(3).optional(),
+      statDebuffAmount: z.coerce.number().int().min(0).max(25).optional(),
+      comebackHpThreshold: z.coerce.number().int().min(1).max(10).optional(),
+      shieldBypassPct: z.coerce.number().int().min(0).max(100).optional(),
+      cooldownRounds: z.coerce.number().int().min(0).max(5).optional(),
     })
     .optional(),
 });

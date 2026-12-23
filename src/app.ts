@@ -23,6 +23,7 @@ import { economyRouter } from "./modules/economy/economy.routes.js";
 import { inventoryRouter } from "./modules/inventory/inventory.routes.js";
 import { inboxRouter } from "./modules/inbox/inbox.routes.js";
 import { marketplaceRouter } from "./modules/marketplace/marketplace.routes.js";
+import { exchangeRouter } from "./modules/exchange/exchange.routes.js";
 import { storiesRouter } from "./modules/stories/stories.routes.js";
 import { streetSiegeRouter } from "./modules/street-siege/streetSiege.routes.js";
 import { gangRouter } from "./modules/gang/gang.routes.js";
@@ -117,6 +118,7 @@ export function createApp() {
   app.use("/api/decks", decksRouter);
   app.use("/api/inventory", inventoryRouter);
   app.use("/api/marketplace", marketplaceRouter);
+  app.use("/api/exchange", exchangeRouter);
   app.use("/api/bots", botsRouter);
   app.use("/api/battles", battlesRouter);
   app.use("/api/pvp", pvpRouter);

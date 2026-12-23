@@ -25,6 +25,11 @@ export interface IBattleRound {
   aiType?: string;
   playerAbilityUsed?: string | null;
   aiAbilityUsed?: string | null;
+  specialDamage?: number;
+  playerSpecialUsed?: string | null;
+  aiSpecialUsed?: string | null;
+  playerSpecialCrit?: boolean;
+  aiSpecialCrit?: boolean;
   typeAdvantage?: "player" | "ai" | "none";
   debuffAppliedTo?: "player" | "ai" | null;
   modifier?: RoundModifier;
@@ -50,6 +55,12 @@ export interface IBattle extends Document {
   aiCooldowns: Record<string, number>;
   playerAbilityCooldowns: Record<string, number>;
   aiAbilityCooldowns: Record<string, number>;
+  playerPower: number;
+  aiPower: number;
+  playerSpecialCooldowns: Record<string, number>;
+  aiSpecialCooldowns: Record<string, number>;
+  playerStatDisruption: number;
+  aiStatDisruption: number;
   playerDebuffUntilRound: number;
   aiDebuffUntilRound: number;
   playerDoubleDownUsed: boolean;
@@ -103,6 +114,12 @@ const battleSchema = new Schema<IBattle>(
     aiCooldowns: { type: Schema.Types.Mixed, default: {} },
     playerAbilityCooldowns: { type: Schema.Types.Mixed, default: {} },
     aiAbilityCooldowns: { type: Schema.Types.Mixed, default: {} },
+    playerPower: { type: Number, default: 0, min: 0, max: 100 },
+    aiPower: { type: Number, default: 0, min: 0, max: 100 },
+    playerSpecialCooldowns: { type: Schema.Types.Mixed, default: {} },
+    aiSpecialCooldowns: { type: Schema.Types.Mixed, default: {} },
+    playerStatDisruption: { type: Number, default: 0, min: 0 },
+    aiStatDisruption: { type: Number, default: 0, min: 0 },
     playerDebuffUntilRound: { type: Number, default: 0 },
     aiDebuffUntilRound: { type: Number, default: 0 },
     playerDoubleDownUsed: { type: Boolean, default: false },
@@ -141,6 +158,11 @@ const battleSchema = new Schema<IBattle>(
         aiType: String,
         playerAbilityUsed: String,
         aiAbilityUsed: String,
+        specialDamage: Number,
+        playerSpecialUsed: String,
+        aiSpecialUsed: String,
+        playerSpecialCrit: Boolean,
+        aiSpecialCrit: Boolean,
         typeAdvantage: String,
         debuffAppliedTo: String,
         modifier: { type: String, enum: ["normal", "reverse", "double_damage"] },

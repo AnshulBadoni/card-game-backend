@@ -16,7 +16,13 @@ export type EconomyTxType =
   | "energy_spend"
   | "card_upgrade"
   | "pack_buy"
-  | "avatar_buy";
+  | "avatar_buy"
+  | "exchange_buy"
+  | "exchange_sell"
+  | "auction_bid"
+  | "auction_refund"
+  | "auction_sale"
+  | "gift_fee";
 
 export interface IEconomyTransaction extends Document {
   userId: mongoose.Types.ObjectId;
@@ -51,6 +57,12 @@ const economyTransactionSchema = new Schema<IEconomyTransaction>(
         "card_upgrade",
         "pack_buy",
         "avatar_buy",
+        "exchange_buy",
+        "exchange_sell",
+        "auction_bid",
+        "auction_refund",
+        "auction_sale",
+        "gift_fee",
       ],
       required: true,
     },

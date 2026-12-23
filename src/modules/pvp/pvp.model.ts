@@ -21,6 +21,11 @@ export interface IPvpRound {
   player2Type?: string;
   player1AbilityUsed?: string | null;
   player2AbilityUsed?: string | null;
+  specialDamage?: number;
+  player1SpecialUsed?: string | null;
+  player2SpecialUsed?: string | null;
+  player1SpecialCrit?: boolean;
+  player2SpecialCrit?: boolean;
   typeAdvantage?: "player1" | "player2" | "none";
   debuffAppliedTo?: "player1" | "player2" | null;
   modifier?: RoundModifier;
@@ -46,6 +51,12 @@ export interface IPvpMatch extends Document {
   player2Cooldowns: Record<string, number>;
   player1AbilityCooldowns: Record<string, number>;
   player2AbilityCooldowns: Record<string, number>;
+  player1Power: number;
+  player2Power: number;
+  player1SpecialCooldowns: Record<string, number>;
+  player2SpecialCooldowns: Record<string, number>;
+  player1StatDisruption: number;
+  player2StatDisruption: number;
   player1DebuffUntilRound: number;
   player2DebuffUntilRound: number;
   player1DoubleDownUsed: boolean;
@@ -63,6 +74,7 @@ export interface IPvpMatch extends Document {
     cardId: string;
     attribute: BattleAttribute;
     useAbility: boolean;
+    activateSpecial?: boolean;
     doubleDown?: boolean;
   } | null;
   turnDeadline?: Date | null;
@@ -120,6 +132,12 @@ const pvpMatchSchema = new Schema<IPvpMatch>(
     player2Cooldowns: { type: Schema.Types.Mixed, default: {} },
     player1AbilityCooldowns: { type: Schema.Types.Mixed, default: {} },
     player2AbilityCooldowns: { type: Schema.Types.Mixed, default: {} },
+    player1Power: { type: Number, default: 0, min: 0, max: 100 },
+    player2Power: { type: Number, default: 0, min: 0, max: 100 },
+    player1SpecialCooldowns: { type: Schema.Types.Mixed, default: {} },
+    player2SpecialCooldowns: { type: Schema.Types.Mixed, default: {} },
+    player1StatDisruption: { type: Number, default: 0, min: 0 },
+    player2StatDisruption: { type: Number, default: 0, min: 0 },
     player1DebuffUntilRound: { type: Number, default: 0 },
     player2DebuffUntilRound: { type: Number, default: 0 },
     player1DoubleDownUsed: { type: Boolean, default: false },
@@ -162,6 +180,11 @@ const pvpMatchSchema = new Schema<IPvpMatch>(
         player2Type: String,
         player1AbilityUsed: String,
         player2AbilityUsed: String,
+        specialDamage: Number,
+        player1SpecialUsed: String,
+        player2SpecialUsed: String,
+        player1SpecialCrit: Boolean,
+        player2SpecialCrit: Boolean,
         typeAdvantage: { type: String, enum: ["player1", "player2", "none"] },
         debuffAppliedTo: { type: String, enum: ["player1", "player2", null], default: null },
         modifier: { type: String, enum: ["normal", "reverse", "double_damage"] },

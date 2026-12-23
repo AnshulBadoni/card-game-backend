@@ -17,6 +17,12 @@ import {
   getCardAttributeSynergyBonus,
 } from "../../utils/synergyEngine.js";
 import { resolveStakeTier } from "../../utils/battleStakes.js";
+import {
+  clampPower,
+  computePowerCharge,
+  DEFAULT_SPECIAL_ABILITIES_CONFIG,
+  resolveSpecialAbility,
+} from "../../utils/specialAbilityEngine.js";
 import type { RoundModifier } from "../../utils/typeBattleMechanics.js";
 import type { CardType } from "../../utils/typeClassifier.js";
 import { BattleAttribute } from "../bots/bot.model.js";
@@ -72,6 +78,7 @@ const playMoveSchema = z.object({
   cardId: z.string().min(1),
   attribute: z.enum(["face", "ass", "kink", "breasts", "nasty", "pop"]).optional(),
   useAbility: z.boolean().optional().default(false),
+  activateSpecial: z.boolean().optional().default(false),
   doubleDown: z.boolean().optional().default(false),
   idempotencyKey: z.string().max(80).optional(),
 });
@@ -475,6 +482,19 @@ async function formatPvpMatchForUser(match: IPvpMatch, userId: string) {
         opponentAbilityUsed: isP1
           ? lastRound.player2AbilityUsed
           : lastRound.player1AbilityUsed,
+        specialDamage: lastRound.specialDamage ?? 0,
+        playerSpecialUsed: isP1
+          ? lastRound.player1SpecialUsed ?? null
+          : lastRound.player2SpecialUsed ?? null,
+        opponentSpecialUsed: isP1
+          ? lastRound.player2SpecialUsed ?? null
+          : lastRound.player1SpecialUsed ?? null,
+        playerSpecialCrit: isP1
+          ? Boolean(lastRound.player1SpecialCrit)
+          : Boolean(lastRound.player2SpecialCrit),
+        opponentSpecialCrit: isP1
+          ? Boolean(lastRound.player2SpecialCrit)
+          : Boolean(lastRound.player1SpecialCrit),
         typeAdvantage:
           lastRound.typeAdvantage === "none" || !lastRound.typeAdvantage
             ? "none"
@@ -526,6 +546,11 @@ async function formatPvpMatchForUser(match: IPvpMatch, userId: string) {
     playerAbilityCooldowns: isP1
       ? match.player1AbilityCooldowns
       : match.player2AbilityCooldowns,
+    playerPower: isP1 ? match.player1Power ?? 0 : match.player2Power ?? 0,
+    opponentPower: isP1 ? match.player2Power ?? 0 : match.player1Power ?? 0,
+    playerSpecialCooldowns: isP1
+      ? match.player1SpecialCooldowns ?? {}
+      : match.player2SpecialCooldowns ?? {},
     playerDebuffUntilRound: isP1
       ? match.player1DebuffUntilRound
       : match.player2DebuffUntilRound,
@@ -912,6 +937,7 @@ router.post(
         cardId,
         attribute: requestedAttribute,
         useAbility = false,
+        activateSpecial = false,
         doubleDown = false,
         idempotencyKey,
       } = req.body as z.infer<typeof playMoveSchema>;
@@ -980,6 +1006,26 @@ router.post(
             400
           );
         }
+        if (activateSpecial) {
+          const [leadCard, progCfg] = await Promise.all([
+            CardModel.findById(cardId),
+            getProgressionConfig(),
+          ]);
+          const callerPower = isP1 ? match.player1Power ?? 0 : match.player2Power ?? 0;
+          const callerHp = (isP1 ? match.player1CardHp?.[cardId] : match.player2CardHp?.[cardId]) ?? 1;
+          const callerSpecCd = (isP1 ? match.player1SpecialCooldowns?.[cardId] : match.player2SpecialCooldowns?.[cardId]) ?? 0;
+          const check = resolveSpecialAbility({
+            ability: leadCard?.specialAbility,
+            globalCfg: progCfg.specialAbilities ?? DEFAULT_SPECIAL_ABILITIES_CONFIG,
+            currentPower: callerPower,
+            casterHp: callerHp,
+            currentRound: match.currentRound,
+            cooldownUntilRound: callerSpecCd,
+          });
+          if (!check.activated) {
+            throw new AppError(check.reason ?? "Special power is not ready", 400);
+          }
+        }
 
         const updated = await PvpMatchModel.findOneAndUpdate(
           { _id: match._id, status: "active", version: match.version },
@@ -991,6 +1037,7 @@ router.post(
                 cardId,
                 attribute: requestedAttribute,
                 useAbility,
+                activateSpecial,
                 doubleDown,
               },
               ...(isP1 && doubleDown ? { player1DoubleDownUsed: true } : {}),
@@ -1018,13 +1065,16 @@ router.post(
       const p2CardId = lead.player === "player2" ? lead.cardId : cardId;
       const p1UseAbility = lead.player === "player1" ? lead.useAbility : useAbility;
       const p2UseAbility = lead.player === "player2" ? lead.useAbility : useAbility;
+      const p1ActivateSpecial = lead.player === "player1" ? Boolean(lead.activateSpecial) : activateSpecial;
+      const p2ActivateSpecial = lead.player === "player2" ? Boolean(lead.activateSpecial) : activateSpecial;
       const effectiveAttribute = lead.attribute;
 
-      const [p1Card, p2Card, p1Inv, p2Inv] = await Promise.all([
+      const [p1Card, p2Card, p1Inv, p2Inv, progCfg] = await Promise.all([
         CardModel.findById(p1CardId),
         CardModel.findById(p2CardId),
         InventoryModel.findOne({ userId: match.player1Id, cardId: p1CardId, quantity: { $gt: 0 } }),
         InventoryModel.findOne({ userId: match.player2Id, cardId: p2CardId, quantity: { $gt: 0 } }),
+        getProgressionConfig(),
       ]);
       if (!p1Card || !p2Card) throw new AppError("Card not found", 404);
 
@@ -1050,8 +1100,8 @@ router.post(
         p2Card.attributes[effectiveAttribute],
         Math.min(p2Cap, p2Card.attributes[effectiveAttribute] + p2StarBonus)
       );
-      const p1Base = Math.min(99, p1Upgraded + p1SynBonus);
-      const p2Base = Math.min(99, p2Upgraded + p2SynBonus);
+      const p1Base = Math.max(1, Math.min(99, p1Upgraded + p1SynBonus - (match.player1StatDisruption ?? 0)));
+      const p2Base = Math.max(1, Math.min(99, p2Upgraded + p2SynBonus - (match.player2StatDisruption ?? 0)));
 
       const p1Type: CardType = p1Card.cardType ?? "UNCLASSIFIED";
       const p2Type: CardType = p2Card.cardType ?? "UNCLASSIFIED";
@@ -1100,23 +1150,88 @@ router.post(
         else if (p2Card.overall > p1Card.overall) roundWinner = "player2";
       }
 
+      const specialGlobalCfg = progCfg.specialAbilities ?? DEFAULT_SPECIAL_ABILITIES_CONFIG;
+      const p1SpecialCooldowns = { ...(match.player1SpecialCooldowns ?? {}) };
+      const p2SpecialCooldowns = { ...(match.player2SpecialCooldowns ?? {}) };
+      const p1Hp = { ...(match.player1CardHp ?? {}) };
+      const p2Hp = { ...(match.player2CardHp ?? {}) };
+
+      const p1SpecialResult = p1ActivateSpecial
+        ? resolveSpecialAbility({
+            ability: p1Card.specialAbility,
+            globalCfg: specialGlobalCfg,
+            currentPower: match.player1Power ?? 0,
+            casterHp: p1Hp[p1CardId] ?? 1,
+            currentRound: match.currentRound,
+            cooldownUntilRound: p1SpecialCooldowns[p1CardId] ?? 0,
+          })
+        : null;
+      const p2SpecialResult = p2ActivateSpecial
+        ? resolveSpecialAbility({
+            ability: p2Card.specialAbility,
+            globalCfg: specialGlobalCfg,
+            currentPower: match.player2Power ?? 0,
+            casterHp: p2Hp[p2CardId] ?? 1,
+            currentRound: match.currentRound,
+            cooldownUntilRound: p2SpecialCooldowns[p2CardId] ?? 0,
+          })
+        : null;
+
+      if (!isP1 && p2ActivateSpecial && p2SpecialResult && !p2SpecialResult.activated) {
+        throw new AppError(p2SpecialResult.reason ?? "Special power is not ready", 400);
+      }
+      if (isP1 && p1ActivateSpecial && p1SpecialResult && !p1SpecialResult.activated) {
+        throw new AppError(p1SpecialResult.reason ?? "Special power is not ready", 400);
+      }
+      if (p1SpecialResult?.activated) {
+        p1SpecialCooldowns[p1CardId] = p1SpecialResult.nextCooldownUntilRound;
+      }
+      if (p2SpecialResult?.activated) {
+        p2SpecialCooldowns[p2CardId] = p2SpecialResult.nextCooldownUntilRound;
+      }
+
       const finalP1Val = clash.playerFinalStat;
       const finalP2Val = clash.aiFinalStat;
       const diff = Math.abs(finalP1Val - finalP2Val);
       const rawDamage = roundWinner === "draw" ? 0 : computeStrikeDamage(diff);
+      const applyShieldedPvp = (dmg: number, defenderType: CardType, bypassPct: number) => {
+        const reduced = applyTypeDamageReduction(dmg, defenderType);
+        if (bypassPct <= 0 || reduced >= dmg) return reduced;
+        return Math.round(reduced + ((dmg - reduced) * bypassPct) / 100);
+      };
       const baseDamage =
         roundWinner === "player1"
-          ? applyTypeDamageReduction(rawDamage, p2Type)
+          ? applyShieldedPvp(rawDamage, p2Type, p1SpecialResult?.activated ? p1SpecialResult.shieldBypassPct : 0)
           : roundWinner === "player2"
-          ? applyTypeDamageReduction(rawDamage, p1Type)
+          ? applyShieldedPvp(rawDamage, p1Type, p2SpecialResult?.activated ? p2SpecialResult.shieldBypassPct : 0)
           : 0;
       const roundDoubleDown = Boolean(lead.doubleDown || doubleDown);
       const damage =
         (activeModifier === "double_damage" ? baseDamage * 2 : baseDamage) *
         (roundDoubleDown ? 2 : 1);
 
-      const p1Hp = { ...(match.player1CardHp ?? {}) };
-      const p2Hp = { ...(match.player2CardHp ?? {}) };
+      const p1SpecialDmg = p1SpecialResult?.activated ? p1SpecialResult.bonusDamage : 0;
+      const p2SpecialDmg = p2SpecialResult?.activated ? p2SpecialResult.bonusDamage : 0;
+      const nextP1StatDisruption = p2SpecialResult?.activated ? p2SpecialResult.statDisruption : 0;
+      const nextP2StatDisruption = p1SpecialResult?.activated ? p1SpecialResult.statDisruption : 0;
+
+      const nextP1Power = clampPower(
+        (p1SpecialResult?.activated ? 0 : match.player1Power ?? 0) +
+          computePowerCharge(
+            roundWinner === "player1" ? "win" : roundWinner === "player2" ? "loss" : "draw",
+            diff,
+            specialGlobalCfg
+          )
+      );
+      const nextP2Power = clampPower(
+        (p2SpecialResult?.activated ? 0 : match.player2Power ?? 0) +
+          computePowerCharge(
+            roundWinner === "player2" ? "win" : roundWinner === "player1" ? "loss" : "draw",
+            diff,
+            specialGlobalCfg
+          )
+      );
+
       let destroyedCardName: string | undefined;
       if (roundWinner === "player1") {
         const nextHp = Math.max(0, (p2Hp[p2CardId] ?? 0) - damage);
@@ -1126,6 +1241,16 @@ router.post(
         const nextHp = Math.max(0, (p1Hp[p1CardId] ?? 0) - damage);
         p1Hp[p1CardId] = nextHp;
         if (nextHp === 0) destroyedCardName = p1Card.name;
+      }
+      if (p1SpecialDmg > 0) {
+        const nextHp = Math.max(0, (p2Hp[p2CardId] ?? 0) - p1SpecialDmg);
+        p2Hp[p2CardId] = nextHp;
+        if (nextHp === 0 && !destroyedCardName) destroyedCardName = p2Card.name;
+      }
+      if (p2SpecialDmg > 0) {
+        const nextHp = Math.max(0, (p1Hp[p1CardId] ?? 0) - p2SpecialDmg);
+        p1Hp[p1CardId] = nextHp;
+        if (nextHp === 0 && !destroyedCardName) destroyedCardName = p1Card.name;
       }
 
       const p1Cooldowns = { ...(match.player1Cooldowns ?? {}) };
@@ -1186,6 +1311,11 @@ router.post(
         player2Type: p2Type,
         player1AbilityUsed: clash.playerAbilityUsed,
         player2AbilityUsed: clash.aiAbilityUsed,
+        specialDamage: p1SpecialDmg + p2SpecialDmg,
+        player1SpecialUsed: p1SpecialResult?.activated ? p1SpecialResult.abilityName ?? null : null,
+        player2SpecialUsed: p2SpecialResult?.activated ? p2SpecialResult.abilityName ?? null : null,
+        player1SpecialCrit: Boolean(p1SpecialResult?.isCrit),
+        player2SpecialCrit: Boolean(p2SpecialResult?.isCrit),
         typeAdvantage: clash.playerHasAdvantage
           ? ("player1" as const)
           : clash.aiHasAdvantage
@@ -1215,6 +1345,12 @@ router.post(
             player2Cooldowns: p2Cooldowns,
             player1AbilityCooldowns: p1AbilityCooldowns,
             player2AbilityCooldowns: p2AbilityCooldowns,
+            player1Power: nextP1Power,
+            player2Power: nextP2Power,
+            player1SpecialCooldowns: p1SpecialCooldowns,
+            player2SpecialCooldowns: p2SpecialCooldowns,
+            player1StatDisruption: nextP1StatDisruption,
+            player2StatDisruption: nextP2StatDisruption,
             player1DebuffUntilRound: clash.applyDebuffToPlayer
               ? match.currentRound + TYPE_ABILITY_CONFIG.typeAdvantageDebuffRounds
               : match.player1DebuffUntilRound ?? 0,

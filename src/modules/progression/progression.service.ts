@@ -1,5 +1,6 @@
 import mongoose, { ClientSession } from "mongoose";
 import { AppError } from "../../utils/errors.js";
+import { DEFAULT_SPECIAL_ABILITIES_CONFIG } from "../../utils/specialAbilityEngine.js";
 import { withOptionalTransaction } from "../../utils/transaction.js";
 import { EconomyTransactionModel } from "../economy/transaction.model.js";
 import { InventoryModel } from "../inventory/inventory.model.js";
@@ -145,6 +146,7 @@ export const DEFAULT_PROGRESSION_CONFIG = {
     shardCostOverrides: new Map<string, number>(),
   },
   scenes: [],
+  specialAbilities: DEFAULT_SPECIAL_ABILITIES_CONFIG,
 };
 
 export async function getProgressionConfig(
@@ -650,6 +652,7 @@ export function buildProgressionSummary(
       highestBotRank: unlockedRanks[unlockedRanks.length - 1] ?? "Beginner",
       unlockedRarities,
       highestRarity: unlockedRarities[unlockedRarities.length - 1] ?? "Common",
+      specialAbilities: config.specialAbilities ?? DEFAULT_SPECIAL_ABILITIES_CONFIG,
     },
   };
 }

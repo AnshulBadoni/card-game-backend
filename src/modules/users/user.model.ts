@@ -6,6 +6,7 @@ export interface IUser extends Document {
   passwordHash: string;
   role: "player" | "admin";
   coins: number;
+  reservedCoins: number;
   exp: number;
   level: number;
   energy: number;
@@ -49,6 +50,7 @@ const userSchema = new Schema<IUser>(
     passwordHash: { type: String, required: true },
     role: { type: String, enum: ["player", "admin"], default: "player" },
     coins: { type: Number, required: true, default: 100, min: 0 },
+    reservedCoins: { type: Number, required: true, default: 0, min: 0 },
     exp: { type: Number, required: true, default: 100, min: 0 },
     level: { type: Number, required: true, default: 1, min: 1 },
     energy: { type: Number, required: true, default: 100, min: 0 },
@@ -106,6 +108,7 @@ export function sanitizeUser(user: IUser) {
     email: user.email,
     role: user.role,
     coins: user.coins,
+    reservedCoins: user.reservedCoins ?? 0,
     exp: user.exp,
     level,
     xpPct,

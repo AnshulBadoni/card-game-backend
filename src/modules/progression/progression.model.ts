@@ -1,4 +1,5 @@
 import mongoose, { Document, Schema } from "mongoose";
+import type { ISpecialAbilitiesGlobalConfig } from "../../utils/specialAbilityEngine.js";
 
 export interface ILevelRewardTier {
   label: string;
@@ -166,6 +167,7 @@ export interface IProgressionConfig extends Document {
   synergyRules?: ISynergyRulesConfig;
   upgradeBalance?: IUpgradeBalanceConfig;
   rankedConfig?: IRankedConfig;
+  specialAbilities?: ISpecialAbilitiesGlobalConfig;
   updatedAt: Date;
 }
 
@@ -351,6 +353,15 @@ const progressionConfigSchema = new Schema<IProgressionConfig>(
           { id: "master", name: "Master", minRating: 1900, color: "#f43f5e", seasonRewardCoins: 4000, seasonRewardShards: 250 },
         ],
       },
+    },
+    specialAbilities: {
+      enabled: { type: Boolean, default: true },
+      chargeOnWin: { type: Number, default: 35, min: 0, max: 100 },
+      chargeOnLoss: { type: Number, default: 20, min: 0, max: 100 },
+      chargeOnDraw: { type: Number, default: 15, min: 0, max: 100 },
+      chargeOnBigDiffBonus: { type: Number, default: 15, min: 0, max: 100 },
+      bigDiffThreshold: { type: Number, default: 10, min: 1, max: 99 },
+      maxBonusDamage: { type: Number, default: 6, min: 1, max: 15 },
     },
   },
   { timestamps: true }

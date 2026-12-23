@@ -1,5 +1,6 @@
 import mongoose, { Document, Schema } from "mongoose";
 import type { CardType } from "../../utils/typeClassifier.js";
+import type { ICardSpecialAbility } from "../../utils/specialAbilityEngine.js";
 
 export type Rarity = "Common" | "Rare" | "Epic" | "Legendary";
 
@@ -47,6 +48,8 @@ export interface ICard extends Document {
     traits?: string[];
   };
   isStarter?: boolean;
+  limitedOnly?: boolean;
+  specialAbility?: ICardSpecialAbility;
   active: boolean;
   createdAt: Date;
 }
@@ -112,6 +115,25 @@ const cardSchema = new Schema<ICard>(
       traits: [String],
     },
     isStarter: { type: Boolean, default: false },
+    limitedOnly: { type: Boolean, default: false },
+    specialAbility: {
+      enabled: { type: Boolean, default: false },
+      name: { type: String, default: "", trim: true },
+      description: { type: String, default: "", trim: true },
+      category: {
+        type: String,
+        enum: ["power_strike", "critical_strike", "stat_disruption", "comeback", "shield_breaker"],
+        default: "power_strike",
+      },
+      powerRequired: { type: Number, default: 100, min: 50, max: 100 },
+      bonusDamage: { type: Number, default: 2, min: 0, max: 10 },
+      critChancePct: { type: Number, default: 35, min: 0, max: 100 },
+      critMultiplier: { type: Number, default: 1.75, min: 1, max: 3 },
+      statDebuffAmount: { type: Number, default: 6, min: 0, max: 25 },
+      comebackHpThreshold: { type: Number, default: 3, min: 1, max: 10 },
+      shieldBypassPct: { type: Number, default: 50, min: 0, max: 100 },
+      cooldownRounds: { type: Number, default: 0, min: 0, max: 5 },
+    },
     active: { type: Boolean, default: true },
   },
   { timestamps: true }
@@ -252,6 +274,23 @@ export function formatCard(card: ICard) {
         ? [card.loseVideoUrl]
         : [],
     bio: card.bio,
+    limitedOnly: Boolean(card.limitedOnly),
+    specialAbility: card.specialAbility?.name
+      ? {
+          enabled: Boolean(card.specialAbility.enabled),
+          name: card.specialAbility.name,
+          description: card.specialAbility.description ?? "",
+          category: card.specialAbility.category ?? "power_strike",
+          powerRequired: card.specialAbility.powerRequired ?? 100,
+          bonusDamage: card.specialAbility.bonusDamage ?? 2,
+          critChancePct: card.specialAbility.critChancePct ?? 35,
+          critMultiplier: card.specialAbility.critMultiplier ?? 1.75,
+          statDebuffAmount: card.specialAbility.statDebuffAmount ?? 6,
+          comebackHpThreshold: card.specialAbility.comebackHpThreshold ?? 3,
+          shieldBypassPct: card.specialAbility.shieldBypassPct ?? 50,
+          cooldownRounds: card.specialAbility.cooldownRounds ?? 0,
+        }
+      : undefined,
   };
 }
 
